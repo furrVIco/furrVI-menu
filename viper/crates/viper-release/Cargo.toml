@@ -1,0 +1,18 @@
+[package]
+name = "viper-release"
+description = "Maintainer tool: generates the update signing key, writes and signs update manifests and the mod store index."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+viper-patch = { path = "../viper-patch" }
+ed25519-dalek = { version = "2.2", default-features = false, features = ["std", "fast"] }
+getrandom = "0.2"
+serde = { version = "1", features = ["derive"] }
+toml = { version = "0.8", default-features = false, features = ["parse", "display"] }
+viper-layout = { path = "../viper-layout" }
+semver = "1"
+zip = { version = "2", default-features = false, features = ["deflate"] }

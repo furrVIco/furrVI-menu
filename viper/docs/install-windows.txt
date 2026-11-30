@@ -1,0 +1,61 @@
+VIper: modding framework for GTA VI (Xbox Series build 1.0.2.1, run on Windows with VIctory)
+https://github.com/viper-community/viper
+
+LEGAL NOTICE
+  VIper contains no game code, data, executables or keys, and gives no instructions for obtaining
+  them. You may use ONLY game files that you legally own and dumped YOURSELF, from your own
+  console, on your own machine. Downloading, sharing or receiving game files, dumps or keys from
+  anyone else is prohibited and may be illegal. If you cannot meet this condition, do not use
+  VIper. Not affiliated with, endorsed by or sponsored by Rockstar Games or Take-Two Interactive;
+  Grand Theft Auto and GTA are their trademarks. Provided "as is", without warranty of any kind.
+
+1. DOWNLOAD
+   viper-<version>-windows.zip from https://github.com/viper-community/viper/releases (only there; it
+   has no installer and needs nothing else). Extract all of it into your game folder, so that
+   viper.exe sits next to game_scarlett_master.exe.
+
+2. PLAY
+   Double-click viper.exe, every time. It finds the game by its contents (or asks you to pick
+   the .exe), makes a modded copy next to it (game_scarlett_master.viper; your original is
+   never changed; the copy is remade by itself when your mods change) and starts it. The copy
+   only runs inside VIper: always start with viper.exe, not the game's own .exe.
+   The first start translates the game's shaders, which takes a while.
+
+   F4  trainer menu         F5  spawn vehicle     F6  give weapons
+   F7  clear wanted level   F8  never wanted      F9  invincible
+
+   Without mods: viper.exe --no-mods (e.g. a shortcut with that added to its target).
+
+3. MODS
+   Every .dll in the "mods" folder next to the game is a mod; viper.exe links them all in when
+   it starts the game. To add a mod, put its .dll there; to remove one, delete it. The trainer
+   is mods\viper_trainer.dll. A mod's settings can go next to it as <name>.toml.
+   The VIper mod store, from a command prompt in the game folder:
+     viper store list               what's available
+     viper store install waypoint   download a mod into the mods folder
+     viper store remove waypoint
+     viper mods                     what's in the mods folder
+
+4. UPDATES
+   When you open viper.exe it checks for a newer VIper. If there is one, it asks:
+   "Update VIper" or "Skip" (tick "Don't ask me again for 7 days" to be left alone for a
+   week). Updates are signed by the VIper release key and every file is checked before
+   anything is replaced; your viper.toml is never changed. The version an update replaced is
+   kept as viper.previous.exe: if the new one gives you trouble, run that one instead until a
+   fix is out. To turn the check off, put update = false under [viper] in viper.toml;
+   "viper update" then updates by hand. Mods from the store are kept up to date, and a mod
+   withdrawn from the store is moved out of the mods folder (to mods\.disabled) with a message.
+
+NEEDS  Windows 10 (1803 or later) or 11, x64 with an AVX2 CPU; a Direct3D 12 GPU with shader
+       model 6.6 and mesh shaders; about 33 GB of RAM plus paging file and 10 GB of VRAM.
+IF IT DOESN'T START
+       - The VIper window says why. Details: %LOCALAPPDATA%\VIper\launcher.log and
+         %LOCALAPPDATA%\victory\data\<title>\crashes.log; once the game runs, viper.log
+         next to the game (the mods).
+       - Error 1455: close other programs or enlarge the paging file.
+       - Settings: put viper.toml next to the game to change hotkeys or trainer settings.
+After a game update: viper.exe supports build 1.0.2.1 only and tells you if yours differs.
+
+viper.exe is VIper (LGPL-2.1-or-later) built together with VIctory (GPL-3.0-or-later,
+https://github.com/Marvisak/VIctory), so as a whole it is GPL-3.0-or-later. "viper --license"
+shows the licenses (and the menu font's, DejaVu Sans) and where the source code is.

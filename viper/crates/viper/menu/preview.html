@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>FurrVI menu — reference vs implemented</title>
+<style>
+  @font-face {
+    font-family: 'Montserrat';
+    src: url('Montserrat-Medium.ttf') format('truetype');
+    font-weight: 500; font-style: normal;
+  }
+  @font-face {
+    font-family: 'Montserrat';
+    src: url('Montserrat-SemiBold.ttf') format('truetype');
+    font-weight: 600; font-style: normal;
+  }
+  @font-face {
+    font-family: 'Montserrat';
+    src: url('Montserrat-BoldItalic.ttf') format('truetype');
+    font-weight: 800; font-style: italic;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh;
+    background: #05050a; color: #eee;
+    font-family: Montserrat, system-ui, sans-serif;
+    display: flex; flex-direction: column; align-items: center;
+    padding: 24px 16px 56px; gap: 14px;
+  }
+  h1 { font-size: 14px; font-weight: 600; letter-spacing: .05em; opacity: .7; margin: 0; }
+  h2 {
+    margin: 20px 0 0; font-size: 12px; font-weight: 600;
+    letter-spacing: .1em; text-transform: uppercase; opacity: .55;
+  }
+  .hint {
+    font-size: 12px; opacity: .5; text-align: center; max-width: 720px; line-height: 1.45;
+  }
+  .hint kbd {
+    font: 600 11px/1 Montserrat, monospace;
+    background: #1a1a24; border: 1px solid #3a2a55;
+    border-radius: 4px; padding: 2px 6px; color: #e8d4ff;
+  }
+  .pair {
+    display: flex; gap: 24px; align-items: flex-start;
+    flex-wrap: wrap; justify-content: center;
+  }
+  .col { display: flex; flex-direction: column; gap: 8px; align-items: center; }
+  .label {
+    font-size: 11px; text-transform: uppercase; letter-spacing: .12em; opacity: .5;
+  }
+  .ref img { width: 340px; height: auto; border-radius: 8px; }
+
+  /* —— Menu chrome (match reference; no icons / subtitle / footer panel) —— */
+  .menu {
+    width: 400px;
+    border-radius: 28px;
+    background: rgba(10,10,18,.92);
+    position: relative;
+    overflow: hidden;
+    box-shadow:
+      0 0 0 1.4px rgba(176,122,255,.5),
+      0 0 14px rgba(140,100,255,.28),
+      0 0 32px rgba(90,130,255,.14);
+    padding-bottom: 10px;
+    outline: none;
+  }
+  .menu:focus { box-shadow:
+      0 0 0 1.4px rgba(200,140,255,.7),
+      0 0 18px rgba(160,110,255,.4),
+      0 0 36px rgba(100,140,255,.2);
+  }
+  .banner {
+    height: 100px;
+    background:
+      linear-gradient(90deg, rgba(8,6,14,.9) 0%, rgba(8,6,14,.28) 42%, transparent 70%),
+      url('banner.png') center/cover no-repeat;
+    position: relative;
+  }
+  .banner::after {
+    content: '';
+    position: absolute; left: 0; right: 0; bottom: 0; height: 14px;
+    background: linear-gradient(transparent, rgba(0,0,0,.35));
+  }
+  .corner-ticks {
+    position: absolute; inset: 0; pointer-events: none;
+    border-bottom: 2px solid rgba(123,92,255,.85);
+  }
+  .corner-ticks::before, .corner-ticks::after {
+    content: ''; position: absolute; top: 5px; width: 58px; height: 30px;
+    border-top: 2px solid rgba(200,75,255,.9);
+  }
+  .corner-ticks::before { left: 5px; border-left: 2px solid rgba(200,75,255,.9); }
+  .corner-ticks::after { right: 5px; border-right: 2px solid rgba(200,75,255,.9); }
+
+  /* Exact wordmark cropped from the reference (full glyph height) */
+  .logo-img {
+    position: absolute; left: 10px; top: 14px; z-index: 3;
+    height: 58px; width: auto;
+    max-width: 55%;
+    object-fit: contain;
+    object-position: left center;
+    image-rendering: auto;
+    pointer-events: none;
+  }
+  .page-title {
+    position: absolute; left: 16px; top: 32px; z-index: 2;
+    font-weight: 700; font-size: 26px; color: #f5f5fa;
+    text-shadow: 0 0 10px rgba(0,0,0,.5);
+  }
+
+  .sub {
+    height: 32px; background: #050508;
+    display: flex; align-items: center; justify-content: flex-end;
+    padding: 0 12px; gap: 10px;
+  }
+  .counter { font-size: 12px; font-weight: 600; color: #f5f5fa; }
+  .dots { display: flex; gap: 7px; align-items: center; }
+  .dots i {
+    width: 5px; height: 5px; border-radius: 50%;
+    background: #3a2a55; display: block;
+  }
+  .dots i.on {
+    background: #c84bff; width: 6px; height: 6px;
+    box-shadow: 0 0 0 2px rgba(200,75,255,.25), 0 0 7px rgba(200,75,255,.65);
+  }
+
+  .list {
+    padding: 10px 9px 0;
+    display: flex; flex-direction: column; gap: 6px;
+  }
+
+  /* A — navigation highlight only */
+  .row {
+    height: 38px; border-radius: 12px;
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 12px;
+    background: rgba(28,28,38,.74);
+    border: 1px solid rgba(100,80,200,.28);
+    color: #f5f5fa;
+    font-weight: 600; font-size: 15px;
+    transition: background .12s ease, box-shadow .12s ease, border-color .12s ease, color .12s ease;
+  }
+  .row .chev { opacity: .75; font-weight: 500; font-size: 14px; color: #e8e8f0; }
+  .row.hi {
+    border-color: transparent;
+    background: linear-gradient(90deg, #fff4ff 0%, #ebe6ff 48%, #d4e4ff 100%);
+    color: #101018;
+    box-shadow:
+      0 0 0 1px rgba(220,120,220,.4),
+      0 0 14px rgba(190,130,255,.38),
+      0 0 22px rgba(140,180,255,.2);
+  }
+  .row.hi .chev { color: #101018; opacity: .9; }
+
+  /* B — feature enabled; independent of .hi */
+  .tick {
+    width: 16px; height: 16px;
+    border: 2px solid #f5f5fa;
+    border-radius: 3px;
+    box-sizing: border-box;
+    flex-shrink: 0;
+    position: relative;
+  }
+  .tick.on::after {
+    content: '';
+    position: absolute; left: 2px; top: 2px;
+    width: 8px; height: 8px; border-radius: 2px;
+    background: #f5f5fa;
+  }
+  .row.hi .tick { border-color: #101018; }
+  .row.hi .tick.on::after { background: #101018; }
+
+  .state-dbg {
+    font-size: 11px; opacity: .45; font-family: ui-monospace, monospace;
+    max-width: 400px; word-break: break-all;
+  }
+</style>
+</head>
+<body>
+  <h1>FurrVI menu — reference vs implemented</h1>
+  <p class="hint">
+    Highlight = navigation only · Tick = feature on/off · They never couple.<br/>
+    Focus a menu, then <kbd>↑</kbd><kbd>↓</kbd> move · <kbd>Enter</kbd> open/toggle · <kbd>Esc</kbd> back
+  </p>
+
+  <div class="pair">
+    <div class="col">
+      <div class="label">Reference</div>
+      <img class="ref" src="reference.png" width="340" alt="reference" />
+    </div>
+    <div class="col">
+      <div class="label">Implemented — interactive</div>
+      <div class="menu" id="app" tabindex="0" aria-label="FurrVI menu preview"></div>
+      <div class="state-dbg" id="dbg"></div>
+    </div>
+  </div>
+
+  <h2>Four combinations (static proof)</h2>
+  <p class="hint">Same CSS classes — highlight and tick composed independently</p>
+  <div class="pair" id="proof"></div>
+
+  <script>
+    const MAIN = [
+      { id: 'player', label: 'Player', kind: 'submenu' },
+      { id: 'vehicle', label: 'Vehicle', kind: 'submenu' },
+      { id: 'weapons', label: 'Weapons', kind: 'submenu' },
+      { id: 'spooner', label: 'Object spooner', kind: 'submenu' },
+      { id: 'world', label: 'World', kind: 'submenu' },
+    ];
+
+    const PLAYER = [
+      { id: 'invincible', label: 'Invincible', kind: 'toggle' },
+      { id: 'infiniteAmmo', label: 'Infinite ammo', kind: 'toggle' },
+      { id: 'neverWanted', label: 'Never wanted', kind: 'toggle' },
+      { id: 'fastRun', label: 'Fast run', kind: 'toggle' },
+      { id: 'removeClothing', label: 'Remove clothing', kind: 'action' },
+    ];
+
+    // Separate state — never couple highlight with feature flags
+    let page = 'main'; // 'main' | 'player'
+    let selectedIndex = 0;
+    let features = {
+      invincible: false,
+      infiniteAmmo: true,
+      neverWanted: false,
+      fastRun: true,
+    };
+
+    function dotsHtml(cur, total) {
+      let s = '';
+      for (let i = 1; i <= total; i++) s += `<i class="${i === cur ? 'on' : ''}"></i>`;
+      return s;
+    }
+
+    function rowHtml(item, index, opts) {
+      const hi = index === opts.selectedIndex;
+      const enabled = item.kind === 'toggle' ? !!opts.features[item.id] : false;
+      let right = '';
+      if (item.kind === 'submenu' || item.kind === 'action') {
+        right = `<span class="chev">›</span>`;
+      } else if (item.kind === 'toggle') {
+        right = `<span class="tick${enabled ? ' on' : ''}" aria-checked="${enabled}"></span>`;
+      }
+      return `<div class="row${hi ? ' hi' : ''}" data-i="${index}"><span>${item.label}</span>${right}</div>`;
+    }
+
+    function renderMenu(root, state) {
+      const rows = state.page === 'main' ? MAIN : PLAYER;
+      const total = rows.length;
+      const cur = Math.min(state.selectedIndex + 1, total);
+      const isRoot = state.page === 'main';
+      const header = isRoot
+        ? `<img class="logo-img" src="logo-furrvi.png?v=3" alt="FurrVI" />`
+        : `<div class="page-title">Player</div>`;
+
+      root.innerHTML = `
+        <div class="banner">
+          <div class="corner-ticks"></div>
+          ${header}
+        </div>
+        <div class="sub">
+          <div class="counter">${cur} / ${total}</div>
+          <div class="dots">${dotsHtml(cur, total)}</div>
+        </div>
+        <div class="list">
+          ${rows.map((item, i) => rowHtml(item, i, state)).join('')}
+        </div>`;
+    }
+
+    function sync() {
+      const app = document.getElementById('app');
+      renderMenu(app, { page, selectedIndex, features: { ...features } });
+      document.getElementById('dbg').textContent =
+        `page=${page} selectedIndex=${selectedIndex} features=${JSON.stringify(features)}`;
+    }
+
+    function currentRows() {
+      return page === 'main' ? MAIN : PLAYER;
+    }
+
+    function move(delta) {
+      const n = currentRows().length;
+      selectedIndex = (selectedIndex + delta + n) % n;
+      sync();
+    }
+
+    function activate() {
+      const rows = currentRows();
+      const item = rows[selectedIndex];
+      if (!item) return;
+      if (page === 'main' && item.kind === 'submenu') {
+        if (item.id === 'player') {
+          page = 'player';
+          selectedIndex = 0;
+          sync();
+        }
+        return;
+      }
+      if (item.kind === 'toggle') {
+        // Enter toggles feature — does NOT change selectedIndex
+        features = { ...features, [item.id]: !features[item.id] };
+        sync();
+      }
+    }
+
+    function back() {
+      if (page !== 'main') {
+        page = 'main';
+        selectedIndex = 0;
+        sync();
+      }
+    }
+
+    // Static proof of the four combinations (hardcoded classes only)
+    (function proof() {
+      const el = document.getElementById('proof');
+      const cases = [
+        { label: 'Highlighted · Off', hi: true, on: false },
+        { label: 'Highlighted · On', hi: true, on: true },
+        { label: 'Unhighlighted · Off', hi: false, on: false },
+        { label: 'Unhighlighted · On', hi: false, on: true },
+      ];
+      el.innerHTML = cases.map(c => `
+        <div class="col">
+          <div class="label">${c.label}</div>
+          <div class="menu" style="width:280px;padding-bottom:10px">
+            <div class="list" style="padding-top:10px">
+              <div class="row${c.hi ? ' hi' : ''}">
+                <span>Sample</span>
+                <span class="tick${c.on ? ' on' : ''}"></span>
+              </div>
+            </div>
+          </div>
+        </div>`).join('');
+    })();
+
+    const app = document.getElementById('app');
+    app.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') { e.preventDefault(); move(-1); }
+      else if (e.key === 'ArrowDown' || e.key === 's' || e.key === 'S') { e.preventDefault(); move(1); }
+      else if (e.key === 'Enter') { e.preventDefault(); activate(); }
+      else if (e.key === 'Escape' || e.key === 'Backspace') { e.preventDefault(); back(); }
+    });
+    app.addEventListener('click', () => app.focus());
+    sync();
+    app.focus();
+  </script>
+</body>
+</html>

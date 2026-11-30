@@ -1,0 +1,27 @@
+# Example settings for the trainer. Put a viper.toml next to the patched game to override what
+# viper-patch embedded, or embed this one with `viper-patch ... --config viper.toml`.
+
+[viper]
+log_file = true
+# How long an action may wait for a model to stream in.
+model_wait_ms = 5000
+
+[keys]
+# The trainer menu.
+menu = "F4"
+# Rebind any action: "F5", "Ctrl+Shift+K", "Numpad1", or "none".
+spawn_vehicle = "F5"
+give_weapons = "F6"
+clear_wanted = "F7"
+never_wanted = "F8"
+invincible = "F9"
+
+[mod]
+# The vehicle to spawn: the name the game shows ("Banshee", or "Bravado Banshee") or its 64-bit model
+# hash. Without it the trainer copies the model of the nearest vehicle (or uses the first model of
+# the game's vehicle cheats). Models that aren't loaded are spawned through the game's vehicle
+# cheat, which counts as a cheat used.
+# vehicle = "Banshee"
+# Weapons to give (comma-separated names) and the ammo for each.
+# e.g. weapons = "0x63701876, 0x77080f3e" (names or 32-bit hashes)
+ammo = 250

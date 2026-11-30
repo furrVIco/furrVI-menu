@@ -1,0 +1,28 @@
+[package]
+name = "viper-waypoint"
+description = "Example VIper mod, published in the mod store: save a position and return to it."
+version = "0.1.0"
+edition = "2021"
+license = "LGPL-2.1-or-later"
+publish = false
+
+# A mod is its own workspace: it is always built for x86_64-pc-windows-msvc (see .cargo/config.toml).
+[workspace]
+
+[lib]
+name = "viper_waypoint"
+crate-type = ["cdylib"]
+
+[dependencies]
+viper = { path = "../../../crates/viper" }
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+codegen-units = 1
+debug = false
+strip = true

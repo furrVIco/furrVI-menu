@@ -1,0 +1,120 @@
+# Builds the player download on a version tag (v*): viper.exe (the patcher with the example trainer
+# and VIctory built in, see crates/viper-play) in a zip with its README and licenses, and publishes
+# it on the releases page together with the VIctory source it was built from.
+#
+# Installed copies update themselves from the newest release (docs/releasing.md), so it also
+# publishes every package file as its own asset, update-v1.toml (the files, their URLs and SHA-256s)
+# and store-v1.toml (the mod store index, with the example mods built here), each with its Ed25519
+# signature. Signing needs the release key in the VIPER_SIGNING_KEY secret.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Must match the rev in crates/viper-play/Cargo.toml (a public upstream commit).
+  VICTORY_REPO: Marvisak/VIctory
+  VICTORY_REF: f3578e386ea0f06153445af10a698df029620aad
+  # Short build paths without a user name: they end up in the binary (VIctory's source-tree check).
+  CARGO_HOME: C:\vb\cargo
+  CARGO_TARGET_DIR: C:\vb\target
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install stable --profile minimal --target x86_64-pc-windows-msvc
+      - name: The tag is the version in Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          test "$GITHUB_REF_NAME" = "v$version" || { echo "tag $GITHUB_REF_NAME but Cargo.toml says $version"; exit 1; }
+      - name: Example trainer
+        working-directory: mods/examples/trainer
+        run: cargo build --release
+      # Like the trainer: no RUSTFLAGS, which would replace the mod's own link flags.
+      - name: Example store mod (waypoint)
+        working-directory: mods/examples/waypoint
+        run: cargo build --release
+      - name: "viper.exe (static C runtime: needs nothing but Windows)"
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static --remap-path-prefix=${{ github.workspace }}=viper --remap-path-prefix=C:\vb\cargo=cargo
+        run: |
+          export VIPER_DEFAULT_MOD="$(cygpath -w "$CARGO_TARGET_DIR")\\x86_64-pc-windows-msvc\\release\\viper_trainer.dll"
+          ls "$VIPER_DEFAULT_MOD" || export VIPER_DEFAULT_MOD="$PWD/mods/examples/trainer/target/x86_64-pc-windows-msvc/release/viper_trainer.dll"
+          cargo build --release --locked -p viper-play
+      - run: cargo test --workspace --locked
+      - name: Package
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          pkg=viper-$version-windows
+          # The download is viper.exe alone: it carries the trainer and its settings, and prints
+          # its licenses and where the source is with `viper --license`.
+          mkdir -p "$pkg"
+          cp "$(cygpath "$CARGO_TARGET_DIR")/release/viper.exe" "$pkg/"
+          echo "pkg=$pkg" >> "$GITHUB_ENV"
+          (cd "$pkg" && 7z a -tzip -mx=9 "../$pkg.zip" . >/dev/null)
+          ls -l "$pkg.zip" "$pkg/viper.exe"
+      - name: Update manifest and store index
+        env:
+          VIPER_SIGNING_KEY: ${{ secrets.VIPER_SIGNING_KEY }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          tag="${GITHUB_REF_NAME}"
+          case "$tag" in v*) ;; *) tag="v$version" ;; esac
+          mkdir -p release-assets
+          waypoint="$(cygpath "$CARGO_TARGET_DIR")/x86_64-pc-windows-msvc/release/viper_waypoint.dll"
+          [ -f "$waypoint" ] || waypoint=mods/examples/waypoint/target/x86_64-pc-windows-msvc/release/viper_waypoint.dll
+          mkdir -p dist && cp "$waypoint" dist/
+          vr="cargo run -q --release --locked -p viper-release --"
+          # Installed copies fetch these themselves; players only ever download the zip. The
+          # manifest points into the zip, so the release holds no other copy of viper.exe.
+          $vr update-manifest --version "$version" --zip "$pkg.zip" \
+            --zip-url "https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$pkg.zip" \
+            --out release-assets/update-v1.toml
+          $vr store-index --source store/mods.toml --tag "$tag" --out release-assets/store-v1.toml
+          cp dist/viper_waypoint.dll release-assets/
+          if [ -n "$VIPER_SIGNING_KEY" ]; then
+            $vr sign release-assets/update-v1.toml release-assets/store-v1.toml
+          else
+            # Without the key the documents can be signed elsewhere (docs/releasing.md) and
+            # uploaded to the release afterwards; unsigned ones are never published.
+            echo "VIPER_SIGNING_KEY is not set: update-v1.toml and store-v1.toml are left unsigned" >&2
+          fi
+          ls -l release-assets
+      - name: Publish
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The zip is the download. The signed update manifest and store index (and the store's
+          # mods) ride along for installed copies, only when signed.
+          extra=()
+          if [ -f release-assets/update-v1.toml.sig ]; then
+            extra=(release-assets/update-v1.toml release-assets/update-v1.toml.sig \
+                   release-assets/store-v1.toml release-assets/store-v1.toml.sig release-assets/viper_waypoint.dll)
+          fi
+          gh release create "$GITHUB_REF_NAME" --title "VIper $GITHUB_REF_NAME" \
+            --notes "## Download here 👇" \
+            "$pkg.zip" "${extra[@]}"
+      - name: Keep the zip (manual runs)
+        if: "!startsWith(github.ref, 'refs/tags/v')"
+        uses: actions/upload-artifact@v4
+        with:
+          name: viper-windows
+          path: |
+            viper-*-windows.zip
+            release-assets/

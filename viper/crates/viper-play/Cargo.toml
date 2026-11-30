@@ -1,0 +1,48 @@
+[package]
+name = "viper-play"
+description = "viper.exe: finds your copy of the game, patches it with the built-in mod and runs it with VIctory, in one file."
+version.workspace = true
+edition.workspace = true
+# Links VIctory as AnyXboxX builds it (GPL-3.0-or-later), so this program as a whole is GPL-3.0-or-later.
+license = "GPL-3.0-or-later"
+repository.workspace = true
+
+[[bin]]
+name = "viper"
+path = "src/main.rs"
+
+[dependencies]
+viper-patch = { path = "../viper-patch" }
+viper-rt = { path = "../viper-rt" }
+
+[target.'cfg(windows)'.dependencies]
+anyhow = "1"
+# The launcher's window (plain Win32; the same crate VIctory uses).
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Console",
+    "Win32_System_LibraryLoader",
+    "Win32_Storage_FileSystem",
+    "Win32_System_SystemInformation",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_XboxController",
+    "Win32_UI_WindowsAndMessaging",
+] }
+# DXGI (COM), to name the graphics adapters before the game starts.
+windows = { version = "0.62", features = ["Win32_Graphics_Dxgi"] }
+# VIctory as AnyXboxX builds it (its in-repo copy, third_party/victory: VIctory plus the fixes it
+# collects, NVIDIA ones included), unmodified, at the commit this release ships. Bump deliberately,
+# after testing; keep AX_REV in src/main.rs in step.
+victory-core = { git = "https://github.com/LooperSalty/AnyXboxX", rev = "3e258c88205db6dd0a5db30cd65ce326d7aa4b10" }
+victory-loader = { git = "https://github.com/LooperSalty/AnyXboxX", rev = "3e258c88205db6dd0a5db30cd65ce326d7aa4b10" }
+victory-hle = { git = "https://github.com/LooperSalty/AnyXboxX", rev = "3e258c88205db6dd0a5db30cd65ce326d7aa4b10" }
+victory-gpu = { git = "https://github.com/LooperSalty/AnyXboxX", rev = "3e258c88205db6dd0a5db30cd65ce326d7aa4b10" }
+victory-game = { git = "https://github.com/LooperSalty/AnyXboxX", rev = "3e258c88205db6dd0a5db30cd65ce326d7aa4b10" }
+# As VIctory's own front end builds it.
+victory-shader = { git = "https://github.com/LooperSalty/AnyXboxX", rev = "3e258c88205db6dd0a5db30cd65ce326d7aa4b10", features = ["host"] }
+# The shader warm-up (warm.rs): files to walk, containers already seen.
+walkdir = "2.5"
+blake3 = "1.8"
+memchr = "2"

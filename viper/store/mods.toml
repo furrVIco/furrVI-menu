@@ -1,0 +1,22 @@
+# The VIper mod store: the source of the signed store-v1.toml published with every release.
+#
+# `viper-release store-index` turns this into store-v1.toml: an entry with `path` is a mod built with
+# the release (its sha256 and size are taken from the file, `{tag}` in its url is the release tag);
+# any other entry gives `sha256` and `size` itself. The index is then signed with the release key
+# (see docs/releasing.md), so `viper store install` only ever installs exactly these files.
+#
+# To list a mod: it must be built for the current link ABI (`abi`), come with its source, and do
+# what its description says. Add an entry with its download URL, size and SHA-256.
+
+[[mod]]
+id = "waypoint"
+name = "Waypoint"
+version = "0.1.0"
+author = "VIper"
+description = "F10 saves where you stand, F11 takes you back there."
+file = "viper_waypoint.dll"
+path = "dist/viper_waypoint.dll"
+url = "https://github.com/viper-community/viper/releases/download/{tag}/viper_waypoint.dll"
+abi = 2
+source = "https://github.com/viper-community/viper/tree/main/mods/examples/waypoint"
+license = "LGPL-2.1-or-later"
