@@ -9,10 +9,10 @@ import flash.text.TextField;
 import flash.text.TextFormat;
 import flash.text.TextFormatAlign;
 
-@:font("DejaVuSans.ttf", "\u0020-\u007E\u00A0-\u00FF\u2026\u203A")
+@:font("DejaVuSans.ttf", "\u0020-\u0021")
 class MenuFont extends Font {}
 
-@:font("DejaVuSans-Bold.ttf", "\u0020-\u007E\u00A0-\u00FF\u2026\u203A")
+@:font("DejaVuSans-Bold.ttf", "\u0020-\u007E\u2026\u203A")
 class MenuFontBold extends Font {}
 
 class MenuView extends Sprite {
@@ -65,7 +65,7 @@ class MenuView extends Sprite {
 
 		var metaY = Y + HEADER_H + 5;
 		pageTitle = makeText(this, bold, 32, WHITE, X + 20, Y + 27, W - 40, 48, TextFormatAlign.CENTER);
-		searchField = makeText(this, regular, 15, 0xDBBFF3, X + 20, metaY, W - 120, META_H, TextFormatAlign.LEFT);
+		searchField = makeText(this, bold, 15, 0xDBBFF3, X + 20, metaY, W - 120, META_H, TextFormatAlign.LEFT);
 		counter = makeText(this, bold, 15, 0xDFD1ED, X + W - 95, metaY, 75, META_H, TextFormatAlign.RIGHT);
 		for (i in 0...MAX_ROWS) {
 			var y = rowY(i) + 7;
@@ -165,6 +165,16 @@ class MenuView extends Sprite {
 			};
 			label.textColor = i == highlighted ? DARK_TEXT : WHITE;
 			detail.textColor = i == highlighted ? DARK_TEXT : 0xDCBAF6;
+			if (!isRoot) {
+				var labelValue = parts.length > 1 ? parts[1] : "";
+				if (HanRows.localized(labelValue) && HanRows.paint(panel.graphics, labelValue,
+					X + 29, rowY(i) + 11, W - 162, false, i == highlighted ? DARK_TEXT : WHITE))
+					label.text = "";
+				var detailValue = parts.length > 2 && parts[0] != "s" && parts[0] != "0" && parts[0] != "1" ? parts[2] : "";
+				if (HanRows.localized(detailValue) && HanRows.paint(panel.graphics, detailValue,
+					X + W - 129, rowY(i) + 11, 100, true, i == highlighted ? DARK_TEXT : 0xDCBAF6))
+					detail.text = "";
+			}
 		}
 		if (count == 0) {
 			labels[0].text = "No items";
