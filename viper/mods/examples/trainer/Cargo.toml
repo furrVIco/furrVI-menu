@@ -13,6 +13,10 @@ publish = false
 name = "viper_trainer"
 crate-type = ["cdylib"]
 
+[features]
+# A personal build's extra section (see FURRVI_DEV_MENU in src/lib.rs); public builds leave it off.
+dev = []
+
 [dependencies]
 viper = { path = "../../../crates/viper" }
 

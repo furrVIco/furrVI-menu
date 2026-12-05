@@ -37,7 +37,7 @@ namespace shvi::overlay {
 
 inline constexpr float kTextScale = 0.06f;
 
-enum class QueueSource { None, Creation, ExecuteFallback };
+enum class QueueSource { None, Creation, ExecuteFallback, Host };
 
 struct Status {
     bool attached;
@@ -52,6 +52,11 @@ struct Status {
 // are never tracked.
 bool Install(DrawList* list);
 Status GetStatus();
+
+// A host with a proxy swap chain can draw after submitting its back buffer
+// and before presenting it. Pass a null queue before resizing that chain, or
+// two nulls to return drawing to the DXGI hooks for a native chain.
+void HostPresent(IDXGISwapChain3* chain, ID3D12CommandQueue* queue);
 
 struct PresentContext {
     std::uint32_t width, height, format, backBufferIndex;

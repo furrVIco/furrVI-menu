@@ -222,6 +222,7 @@ int SecondSwapChain(IDXGISwapChain3** out) {
 // The tick's part: re-publish the menu rect, as core_main's OnTick does every tick.
 ov::DrawList* g_list = nullptr;
 bool g_ticking = true;
+bool g_host_present = false;
 void Tick() {
     if (!g_ticking || !g_list) return;
     g_list->AddRect(0.25f, 0.25f, 0.5f, 0.5f, 0xFF0000FFu);
@@ -249,6 +250,7 @@ int Frame() {
     ID3D12CommandList* lists[] = {g.list};
     g.queue->ExecuteCommandLists(1, lists);
     bb->Release();
+    if (g_host_present) ov::HostPresent(g.swapChain, g.queue);
     REQUIRE_HR(g.swapChain->Present(0, 0));
     WaitIdle();
     return 0;
@@ -345,6 +347,7 @@ int Run(const std::string& mode) {
     }
 
     g_list = &list;
+    g_host_present = mode == "host";
     if (mode == "fault") CHECK(ov::RegisterPresent(&FaultingCallback, nullptr) == SHVI_OK);
     CHECK(ov::RegisterPresent(&ReadbackCallback, nullptr) == SHVI_OK);
 
@@ -353,9 +356,12 @@ int Run(const std::string& mode) {
     ov::Status st = ov::GetStatus();
     CHECK(st.attached);
     CHECK(!st.disabled);
-    CHECK(st.source == (late ? ov::QueueSource::ExecuteFallback : ov::QueueSource::Creation));
+    const auto source = g_host_present ? ov::QueueSource::Host
+                      : late ? ov::QueueSource::ExecuteFallback : ov::QueueSource::Creation;
+    CHECK(st.source == source);
     CHECK(st.width == 640 && st.height == 360 && st.format == static_cast<std::uint32_t>(g.format));
     CHECK(st.frames >= 10);
+    if (g_host_present) CHECK(st.frames == 10);  // DXGI must not draw a second time.
 
     Pixel centre = ReadPixel(320, 180), corner = ReadPixel(5, 5);
     if (g.format == DXGI_FORMAT_R16G16B16A16_FLOAT) {
@@ -375,6 +381,7 @@ int Run(const std::string& mode) {
     }
 
     // Keep count and format, as games do. Fails if anyone still holds a back buffer reference.
+    if (g_host_present) ov::HostPresent(g.swapChain, nullptr);
     HRESULT hr = g.swapChain->ResizeBuffers(0, 320, 200, DXGI_FORMAT_UNKNOWN, 0);
     if (FAILED(hr)) std::printf("  ResizeBuffers = 0x%08lX\n", static_cast<unsigned long>(hr));
     CHECK(hr == S_OK);
@@ -390,6 +397,15 @@ int Run(const std::string& mode) {
             CHECK(IsColor(centre, 255, 0, 0, 255));
         }
     }
+    if (g_host_present) {
+        CHECK(ov::GetStatus().frames == 20);
+        ov::HostPresent(nullptr, nullptr);
+        st = ov::GetStatus();
+        CHECK(!st.attached && st.source == ov::QueueSource::None && st.frames == 20);
+        if (int rc = Frames(3)) return rc;
+        CHECK(ov::GetStatus().source == ov::QueueSource::Host && ov::GetStatus().frames == 23);
+        CHECK(IsColor(ReadPixel(160, 100), 255, 0, 0, 255));
+    }
     CHECK(ov::UnregisterPresent(&ReadbackCallback, nullptr) == SHVI_OK);
     return 0;
 }
@@ -399,9 +415,9 @@ int Run(const std::string& mode) {
 int main(int argc, char** argv) {
     std::string mode = argc > 1 ? argv[1] : "early";
     static const char* modes[] = {"early", "late", "fp16", "fault", "drawfault", "closefault", "disable", "stale",
-                                  "recreate"};
+                                  "recreate", "host"};
     if (std::find(std::begin(modes), std::end(modes), mode) == std::end(modes)) {
-        std::printf("usage: shvi_overlay_warp early|late|fp16|fault|drawfault|closefault|disable|stale|recreate\n");
+        std::printf("usage: shvi_overlay_warp early|late|fp16|fault|drawfault|closefault|disable|stale|recreate|host\n");
         return 2;
     }
     int rc = Run(mode);

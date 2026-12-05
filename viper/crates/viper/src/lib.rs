@@ -1,4 +1,4 @@
-//! # VIper: mods for GTA VI, in Rust
+﻿//! # VIper: mods for GTA VI, in Rust
 //!
 //! A mod registers **actions**: named closures bound to hotkeys. When the player presses an
 //! action's hotkey, VIper runs it and hands it a [`Game`], through which it reaches typed,
@@ -103,7 +103,7 @@ pub use scaleform::{GameMovie, Movie, MovieArg, MovieValue};
 pub use schedule::{Flow, Sequence, TaskId};
 pub use scripts::Script;
 pub use groups::{Formation, Relationship, RelationshipGroup, Squad};
-pub use tasks::{DrivingStyle, Gait, Task, TaskKind, TaskSequence, TaskStatus};
+pub use tasks::{DrivingStyle, Gait, Task, TaskKind, TaskSequence, TaskStatus, LEAVE_WARP};
 pub use streaming::{Asset, AssetKind};
 pub use storage::{Settings, Store};
 pub use story::{CriminalStatus, RelationshipLevel};

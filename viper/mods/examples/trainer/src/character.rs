@@ -241,6 +241,14 @@ fn redress(g: &Game<'_>, st: &Shared, ped: &Ped<'_>) {
 
 /// A ped of `target` already in the world (not the player): the original first, then ones this menu
 /// parked, then any other (the game's own off-world second protagonist, an earlier Mandy).
+/// Peds another feature drives (the personal menu's multiplayer stand-ins, 2026-12-02): never taken over. Taking
+/// Bot Mandy's stand-in as the player left the multiplayer plugin moving the player ("tripping").
+pub static AVOID: [core::sync::atomic::AtomicUsize; 16] = [const { core::sync::atomic::AtomicUsize::new(0) }; 16];
+
+fn avoided(ptr: usize) -> bool {
+    ptr != 0 && AVOID.iter().any(|a| a.load(core::sync::atomic::Ordering::Relaxed) == ptr)
+}
+
 fn find_existing<'g>(g: &'g Game<'_>, st: &Shared, target: Model, me: usize) -> Option<Ped<'g>> {
     let (original, parked, skip): (Option<usize>, Vec<usize>, Vec<usize>) = {
         let s = st.borrow();
@@ -248,7 +256,9 @@ fn find_existing<'g>(g: &'g Game<'_>, st: &Shared, target: Model, me: usize) -> 
         let skip = s.standins.iter().map(|p| p.1).chain(s.retired.iter().copied()).collect();
         (s.original, s.parked.iter().map(|e| e.0).collect(), skip)
     };
-    let is_target = |p: &Ped<'_>| p.address() != me && !skip.contains(&p.address()) && p.model().is_ok_and(|m| m == target);
+    let is_target = |p: &Ped<'_>| {
+        p.address() != me && !skip.contains(&p.address()) && !avoided(p.address()) && p.model().is_ok_and(|m| m == target)
+    };
     if let Some(p) = original.and_then(|a| g.ped_at(a)).filter(|p| is_target(p)) {
         return Some(p);
     }
@@ -358,7 +368,7 @@ pub fn switch_to(g: &Game<'_>, st: &Shared, index: usize) {
         let near = g
             .peds_near(at, NEAR_M)
             .into_iter()
-            .find(|p| p.model().is_ok_and(|m| m == target) && p.address() != me.address());
+            .find(|p| p.model().is_ok_and(|m| m == target) && p.address() != me.address() && !avoided(p.address()));
         // SHVI may have brought it somewhere else (or the game just made it): anywhere will do.
         let found = near.or_else(|| find_existing(g, &st2, target, me.address()));
         let Some(ped) = found else {
@@ -576,7 +586,7 @@ fn spawn_then(
             made = g
                 .peds()
                 .into_iter()
-                .find(|p| p.model().is_ok_and(|m| m == target) && !before.contains(&p.address()))
+                .find(|p| p.model().is_ok_and(|m| m == target) && !before.contains(&p.address()) && !avoided(p.address()))
                 .map(|p| p.address());
             if let Some(a) = made {
                 viper::log!("character: {name} created (ped {a:#x}); waiting for its outfit");

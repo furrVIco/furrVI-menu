@@ -267,6 +267,23 @@ impl Game<'_> {
         self.state.borrow_mut().models.release(model.hash(), false)
     }
 
+    /// Releases every model request VIper holds, a mod's and its own (a memory flush): what spawned
+    /// entities use stays loaded, the rest the game may unload when it needs the room. A mod that
+    /// still needs one asks again. Returns how many requests were released.
+    pub fn release_all_models(&self) -> usize {
+        let mut st = self.state.borrow_mut();
+        let n = st.models.holds.len();
+        for h in st.models.holds.drain(..) {
+            engine::release_model_request(h.word);
+        }
+        n
+    }
+
+    /// How many model requests VIper holds right now.
+    pub fn held_models(&self) -> usize {
+        self.state.borrow().models.holds.len()
+    }
+
     /// For spawns: `Ok(())` once the model of `info` is loaded; otherwise requests it (held until
     /// the spawn happens) and returns [`Error::ModelStreaming`], which makes VIper retry the action.
     pub(crate) fn ensure_loaded(&self, model: Model, info: engine::ModelInfo) -> Result<()> {

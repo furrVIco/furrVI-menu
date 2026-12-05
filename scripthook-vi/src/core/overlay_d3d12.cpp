@@ -80,7 +80,7 @@ struct Chain {
 
     // Dear ImGui
     ImGuiContext* imgui = nullptr;
-    ImFont* fonts[kFontCount] = {};  // regular, bold, display; null falls back to the regular face
+    ImFont* fonts[kFontCount] = {};  // regular, bold, display, brand; null falls back to the regular face
     ID3D12DescriptorHeap* srvHeap = nullptr;
     UINT srvSize = 0;
     bool srvUsed[kSrvDescriptors] = {};
@@ -118,6 +118,7 @@ struct Global {
     std::unordered_map<void*, ID3D12CommandQueue*> queues;
 
     bool haveChain = false;
+    bool hostPresent = false;
     Chain chain;
     bool loggedOther = false;
     int unmatchedPresents = 0;  // late attach: presents with no queue found
@@ -382,16 +383,29 @@ void LoadFonts(Chain& c, ImGuiIO& io) {
     char dir[MAX_PATH] = {};
     UINT n = GetWindowsDirectoryA(dir, MAX_PATH);
     std::string fonts = (n > 0 && n < MAX_PATH) ? std::string(dir) + "\\Fonts\\" : std::string("C:\\Windows\\Fonts\\");
-    static const char* const kFiles[kFontCount] = {"segoeui.ttf", "segoeuib.ttf", "bahnschrift.ttf"};
+    static const char* const kFiles[kFontCount] = {"segoeui.ttf", "segoeuib.ttf", "bahnschrift.ttf", nullptr};
+    // the brand face: fonts\\brand.ttf next to this module, if a mod put one there
+    char self[MAX_PATH] = {};
+    HMODULE mod = nullptr;
+    std::string brand;
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCSTR>(&LoadFonts), &mod) &&
+        GetModuleFileNameA(mod, self, MAX_PATH) > 0) {
+        brand = self;
+        brand = brand.substr(0, brand.find_last_of("\\/") + 1) + "fonts\\brand.ttf";
+    }
     for (int i = 0; i < kFontCount; ++i) {
-        std::string path = fonts + kFiles[i];
+        std::string path = kFiles[i] ? fonts + kFiles[i] : brand;
+        if (path.empty()) continue;
         if (GetFileAttributesA(path.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
         ImFontConfig cfg;
         cfg.OversampleH = 2;
         c.fonts[i] = io.Fonts->AddFontFromFileTTF(path.c_str(), 0.0f, &cfg);
     }
     if (!c.fonts[kFontRegular]) c.fonts[kFontRegular] = io.Fonts->AddFontDefaultVector();
-    SHVI_LOG("overlay: fonts %s / %s / %s", c.fonts[0] ? "regular" : "-", c.fonts[1] ? "bold" : "-", c.fonts[2] ? "display" : "-");
+    if (!c.fonts[kFontBrand]) c.fonts[kFontBrand] = c.fonts[kFontBold];
+    SHVI_LOG("overlay: fonts %s / %s / %s / %s", c.fonts[0] ? "regular" : "-", c.fonts[1] ? "bold" : "-", c.fonts[2] ? "display" : "-",
+             kFiles[kFontBrand] == nullptr && c.fonts[kFontBrand] && c.fonts[kFontBrand] != c.fonts[kFontBold] ? "brand" : "brand=bold");
 }
 
 bool Build(Chain& c, const DXGI_SWAP_CHAIN_DESC1& d) {
@@ -692,8 +706,9 @@ bool Attach(IDXGISwapChain* sc, ID3D12CommandQueue* queue, QueueSource source) {
     c.device = device;
     c.source = source;
     G->haveChain = true;
-    SHVI_LOG("overlay: attached (queue via %s) to swap chain %p",
-             source == QueueSource::Creation ? "creation hook" : "ExecuteCommandLists", static_cast<void*>(sc));
+    const char* via = source == QueueSource::Host ? "host present"
+                    : source == QueueSource::Creation ? "creation hook" : "ExecuteCommandLists";
+    SHVI_LOG("overlay: attached (queue via %s) to swap chain %p", via, static_cast<void*>(sc));
     return true;
 }
 
@@ -752,9 +767,7 @@ bool SelectChain(IDXGISwapChain* sc, ID3D12CommandQueue* lastDirect) {
     return false;
 }
 
-void OnPresent(IDXGISwapChain* sc, ID3D12CommandQueue* lastDirect) {
-    std::lock_guard<std::recursive_mutex> lock(G->mu);
-    if (!G->enabled || G->disabled || !SelectChain(sc, lastDirect)) return;
+void DrawPresent(IDXGISwapChain* sc) {
     FrameArgs a;
     a.sc = sc;
     DWORD code = 0;
@@ -767,6 +780,12 @@ void OnPresent(IDXGISwapChain* sc, ID3D12CommandQueue* lastDirect) {
     // Success or fault: nothing the step acquired outlives the present.
     SafeRelease(a.bb);
     SafeRelease(a.sc3);
+}
+
+void OnPresent(IDXGISwapChain* sc, ID3D12CommandQueue* lastDirect) {
+    std::lock_guard<std::recursive_mutex> lock(G->mu);
+    if (!G->enabled || G->disabled || G->hostPresent || !SelectChain(sc, lastDirect)) return;
+    DrawPresent(sc);
 }
 
 void OnResize(IDXGISwapChain* sc) {
@@ -1032,6 +1051,33 @@ bool Install(DrawList* list) {
     static bool ok = false;
     std::call_once(once, [list] { ok = InstallOnce(list); });
     return ok;
+}
+
+void HostPresent(IDXGISwapChain3* sc, ID3D12CommandQueue* queue) {
+    if (!G) return;
+    std::lock_guard<std::recursive_mutex> lock(G->mu);
+    if (!sc) {
+        if (G->hostPresent) {
+            WaitAll(G->chain);
+            G->haveChain = false;
+            G->hostPresent = false;
+            G->fallbackGaveUp = false;
+            G->unmatchedPresents = 0;
+            G->othersSinceOurs = 0;
+        }
+        return;
+    }
+    if (!queue) {
+        OnResize(sc);
+        return;
+    }
+    if (!G->enabled || G->disabled) return;
+    if (!G->hostPresent || !G->haveChain || G->chain.sc != sc || G->chain.queue != queue) {
+        queue->AddRef();
+        if (!Attach(sc, queue, QueueSource::Host)) return;
+        G->hostPresent = true;
+    }
+    DrawPresent(sc);
 }
 
 Status GetStatus() {

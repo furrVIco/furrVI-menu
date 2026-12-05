@@ -94,6 +94,58 @@ void RunStep(trainer::Trainer& t, const std::string& id, const std::string& arg,
         shvi::api()->log(b);
         return;
     }
+    // FurrVI multiplayer: delete a ped spawn.ped_key made (a player's stand-in after they changed character). The
+    // game refuses DELETE_PED from any other script (2026-12-02/03: "a mission or the player needs it"); this one
+    // made it, so its DELETE_PED takes. If it still exists it is let go (no longer needed) so the game cleans it up.
+    // arg: "<lo>:<hi>" (the ped's two script handle cells, hex).
+    if (id == "ped.delete") {
+        unsigned long long lo = 0, hi = 0;
+        if (std::sscanf(arg.c_str(), "%llx:%llx", &lo, &hi) != 2 || (!lo && !hi)) { shvi::api()->log("trainer: ped.delete: invalid handle"); return; }
+        const shvi_api* a = shvi::api();
+        auto exists = [&]() {
+            if (!a->native_exists || !a->native_exists(shvi_engine_hash("DOES_ENTITY_EXIST"))) return true;
+            a->native_init(shvi_engine_hash("DOES_ENTITY_EXIST"));
+            a->native_push64(lo);
+            a->native_push64(hi);
+            return (a->native_call()[0] & 0xFF) != 0;
+        };
+        if (!exists()) { a->log("trainer: ped.delete: already gone"); return; }
+        std::uint64_t ref[2] = {lo, hi};
+        // DELETE_PED alone left it there (03:49 on 2026-12-03, 4 tries): a script must own it as a mission entity
+        // before the game deletes it
+        if (a->native_exists && a->native_exists(shvi_engine_hash("SET_ENTITY_AS_MISSION_ENTITY"))) {
+            a->native_init(shvi_engine_hash("SET_ENTITY_AS_MISSION_ENTITY"));
+            a->native_push64(lo);
+            a->native_push64(hi);
+            a->native_push64(1);
+            a->native_push64(1);
+            a->native_call();
+        }
+        if (a->native_exists && a->native_exists(shvi_engine_hash("DELETE_PED"))) {
+            a->native_init(shvi_engine_hash("DELETE_PED"));
+            a->native_push64(reinterpret_cast<std::uint64_t>(ref));
+            a->native_call();
+        }
+        bool gone = !exists();
+        if (!gone && a->native_exists && a->native_exists(shvi_engine_hash("DELETE_ENTITY"))) {
+            ref[0] = lo;
+            ref[1] = hi;
+            a->native_init(shvi_engine_hash("DELETE_ENTITY"));
+            a->native_push64(reinterpret_cast<std::uint64_t>(ref));
+            a->native_call();
+            gone = !exists();
+        }
+        if (!gone && a->native_exists && a->native_exists(shvi_engine_hash("SET_PED_AS_NO_LONGER_NEEDED"))) {
+            ref[0] = lo;
+            ref[1] = hi;
+            a->native_init(shvi_engine_hash("SET_PED_AS_NO_LONGER_NEEDED"));
+            a->native_push64(reinterpret_cast<std::uint64_t>(ref));
+            a->native_call();
+        }
+        std::snprintf(b, sizeof(b), "trainer: %s ped.delete %llx:%llx -> %s", when, lo, hi, gone ? "deleted" : "still there: let go (no longer needed)");
+        a->log(b);
+        return;
+    }
     if (id == "settings.runblocked") {
         t.settings.runBlocked = arg != "off";
         t.Refresh();
@@ -212,7 +264,9 @@ void ScriptMain(void*) {
     CommandFile commands;
     commands.path = shviDir + "trainer_cmd.txt";
     trainer::MenuPadPath() = shviDir + "menupad.bin";
-    const bool menuEnabled = !std::ifstream(shviDir + "overlay.off");
+    // command-only mode: shvi\overlay.off (no overlay at all), or shvi\trainer.menu.off (the overlay stays on for other
+    // plugins' drawing, e.g. FurrVI's multiplayer name tags, while F4 belongs to the FurrVI menu alone)
+    const bool menuEnabled = !std::ifstream(shviDir + "overlay.off") && !std::ifstream(shviDir + "trainer.menu.off");
     std::uint32_t worldSince = 0, lastStatusLog = 0;
     if (!autorun.empty()) {
         char b[96];

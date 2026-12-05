@@ -31,6 +31,7 @@ extern crate alloc;
 
 mod anims;
 mod arsenal;
+mod camera;
 mod chaos;
 mod character;
 mod clothing;
@@ -47,7 +48,13 @@ mod money;
 mod persist;
 mod scale;
 mod shvi;
+mod spawnset;
 mod twitch;
+
+// A personal build's extra section: compiled only with `--features dev`, from the file FURRVI_DEV_MENU names at
+// build time (kept outside this source tree). Public builds carry none of it.
+#[cfg(feature = "dev")]
+include!(env!("FURRVI_DEV_MENU"));
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -118,9 +125,15 @@ fn register(m: &mut Mod) {
     let vote_delay = m.setting_u64("vote_delay_secs").unwrap_or(0).min(logic::MAX_VOTE_DELAY_SECS);
     menu.chaos = chaos::new(m.setting("twitch_channel").map(String::from), vote_delay);
     chaos::attach_character(&menu.chaos, menu.character.clone());
+    #[cfg(feature = "dev")]
+    dev::attach_character(menu.character.clone());
     // Time and weather from the last session, once the game has loaded.
     let saved_clock = menu.clock.clone();
     m.on_start(move |g| {
+        spawnset::load(g);
+        camera::start(g);
+        #[cfg(feature = "dev")]
+        dev::start(g);
         persist::restore(g, &saved_clock);
         Ok(())
     });
@@ -164,15 +177,8 @@ fn register(m: &mut Mod) {
 /// Always uses the game's vehicle cheat for a *visible* car, then claims it and seats. If you're
 /// already in a car, that one is warped-out-of and deleted first so you aren't stuck mid-seat.
 fn spawn(g: &Game<'_>, model: Model) -> Result<()> {
-    let me = g.player()?;
-    if me.vehicle()?.is_some() {
-        me.abandon_vehicle()?;
-        say(g, "Previous car dumped");
-    }
-    g.spawn_vehicle_cheat(model)?;
-    g.await_cheat_vehicle(model)?;
-    say(g, "Car spawning — waiting for model…");
-    Ok(())
+    // how it arrives: Vehicle > Spawn settings
+    spawnset::spawn(g, model)
 }
 
 /// Writes a command file SHVI's trainer polls: `shvi	rainer_cmd.txt` beside the running game (the
@@ -257,6 +263,9 @@ const MAIN_WEAPONS: usize = 2;
 const MAIN_SPOONER: usize = 3;
 const MAIN_WORLD: usize = 4;
 const MAIN_ANIMS: usize = 5;
+const MAIN_CAMERA: usize = 6;
+#[cfg(feature = "dev")]
+const MAIN_DEV: usize = 7;
 const PLAYER_STRIP: usize = 5;
 const PLAYER_MODEL: usize = 6;
 const PLAYER_SCALE: usize = 7;
@@ -287,7 +296,28 @@ const WORLD_FREEZE: usize = 2;
 const WORLD_WEATHER: usize = 3;
 const WORLD_SLOW: usize = 4;
 const WORLD_CLEAR: usize = 5;
-const WORLD_CHAOS: usize = 6;
+const WORLD_TRAFFIC: usize = 6;
+const WORLD_CHAOS: usize = 7;
+/// World > Traffic density steps (moving and parked vehicles); 1x hands the game its own amount back.
+const TRAFFIC_STEPS: [f32; 13] = [0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 2.75, 3.0];
+const TRAFFIC_DEFAULT: usize = 4;
+/// The Traffic density step in use (an index into `TRAFFIC_STEPS`).
+static TRAFFIC: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(TRAFFIC_DEFAULT);
+
+/// "1x", "0.25x", "2.5x".
+fn traffic_label(i: usize) -> String {
+    let d = TRAFFIC_STEPS[i];
+    let s = alloc::format!("{d:.2}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    alloc::format!("{s}x")
+}
+
+/// Applies a Traffic density step to moving and parked vehicles.
+fn set_traffic(g: &Game<'_>, i: usize) -> Result<()> {
+    let d = (i != TRAFFIC_DEFAULT).then_some(TRAFFIC_STEPS[i]);
+    g.set_traffic_density(d)?;
+    g.set_parked_vehicle_density(d)
+}
 // Chaos page rows.
 const X_ON: usize = 0;
 const X_INTERVAL: usize = 1;
@@ -308,12 +338,13 @@ const SLOW: f32 = 0.3;
 /// The radius "Clear area" clears, in metres.
 const CLEAR_RADIUS: f32 = 60.0;
 const VEHICLE_SPAWN: usize = 0;
+const VEHICLE_SPAWN_SETTINGS: usize = 1;
 // The ported Genesis G80 Sport row is shelved (user, 2026-11-29): not in the menu, MID or HIGH.
-const VEHICLE_REPAIR: usize = 1;
-const VEHICLE_INVINCIBLE: usize = 2;
-const VEHICLE_BOOST: usize = 3;
-const VEHICLE_FLIP: usize = 4;
-const VEHICLE_CUSTOMISE: usize = 5;
+const VEHICLE_REPAIR: usize = 2;
+const VEHICLE_INVINCIBLE: usize = 3;
+const VEHICLE_BOOST: usize = 4;
+const VEHICLE_FLIP: usize = 5;
+const VEHICLE_CUSTOMISE: usize = 6;
 /// The speed "Boost" sends the vehicle forward at, in m/s (about 180 km/h).
 const BOOST_SPEED: f32 = 50.0;
 const PLAYER_HEAL: usize = 0;
@@ -949,6 +980,7 @@ impl TrainerMenu {
     fn vehicle_page(g: &Game<'_>) -> Page {
         let mut rows = alloc::vec![
             Row::submenu("Spawn vehicle").description("Pick a class, then a vehicle to spawn next to you."),
+            Row::submenu("Spawn settings").description("Sit in it, delete or keep the previous vehicle, engine, invincible, clean."),
         ];
         if let Ok(invincible) = with_vehicle(g, |v| v.is_invincible()) {
             rows.extend([
@@ -974,6 +1006,8 @@ impl TrainerMenu {
             Row::submenu("Weather"),
             Row::toggle("Slow motion", g.slow_motion().is_some()),
             Row::action("Clear area").description("Removes the traffic and people around you."),
+            Row::value("Traffic density", traffic_label(TRAFFIC.load(core::sync::atomic::Ordering::Relaxed)))
+                .description("Left / Right: 0x (empty roads) to 3x. Moving and parked cars; 1x is the game's own amount."),
             Row::submenu("Chaos").description("Random effects every few seconds; your Twitch chat can vote."),
         ];
         Page::new(WORLD, "World", rows)
@@ -984,18 +1018,22 @@ impl MenuHandler for TrainerMenu {
     fn open(&mut self, g: &Game<'_>) -> Result<Page> {
         let _ = g;
         self.shown = (u32::MAX, 0);
-        Ok(Page::new(
-            MAIN,
-            "FurrVI",
-            alloc::vec![
-                Row::submenu("Player").description("Health, model, scale, money, wanted level."),
-                Row::submenu("Vehicle").description("Spawn by class, repair, customise, boost."),
-                Row::submenu("Weapons").description("Pick a weapon to carry."),
-                Row::submenu("Object spooner").description("Spawn peds and props nearby."),
-                Row::submenu("World").description("Waypoint teleport, time, weather, slow motion."),
-                Row::submenu("Animations").description("Dances, workouts and more: GTA VI's own animations on your character."),
-            ],
-        ))
+        #[allow(unused_mut)]
+        let mut rows = alloc::vec![
+            Row::submenu("Player").description("Health, model, scale, money, wanted level."),
+            Row::submenu("Vehicle").description("Spawn by class, repair, customise, boost."),
+            Row::submenu("Weapons").description("Pick a weapon to carry."),
+            Row::submenu("Object spooner").description("Spawn peds and props nearby."),
+            Row::submenu("World").description("Waypoint teleport, time, weather, slow motion."),
+            Row::submenu("Animations").description("Dances, workouts and more: GTA VI's own animations on your character."),
+            camera::main_row(),
+        ];
+        // the section of the build (the Developer page here, Multiplayer in the public menu where it is installed)
+        #[cfg(feature = "dev")]
+        if dev::shown(g) {
+            rows.push(dev::main_row());
+        }
+        Ok(Page::new(MAIN, "FurrVI", rows))
     }
 
     fn tick(&mut self, g: &Game<'_>, menu: &mut Menu) {
@@ -1015,6 +1053,17 @@ impl MenuHandler for TrainerMenu {
     fn event(&mut self, g: &Game<'_>, menu: &mut Menu, event: Event) -> Result<()> {
         let on_off = |on: bool| if on { "on" } else { "off" };
         match event {
+            Event::Selected { page: MAIN, row: MAIN_CAMERA } => menu.push(camera::page(g)),
+            Event::Toggled { page: camera::PAGE, row, on } => camera::toggled(g, menu, row, on)?,
+            Event::Adjusted { page: camera::PAGE, row, delta } => camera::adjusted(g, menu, row, delta)?,
+            #[cfg(feature = "dev")]
+            Event::Selected { page: MAIN, row: MAIN_DEV } => menu.push(dev::page(g)),
+            #[cfg(feature = "dev")]
+            Event::Selected { page: dev::PAGE, row } => dev::selected(g, menu, row)?,
+            #[cfg(feature = "dev")]
+            Event::Toggled { page: dev::PAGE, row, on } => dev::toggled(g, menu, row, on)?,
+            #[cfg(feature = "dev")]
+            Event::Adjusted { page: dev::PAGE, row, delta } => dev::adjusted(g, menu, row, delta)?,
             Event::Selected { page: MAIN, row: MAIN_PLAYER } => {
                 menu.push(self.player_page(g)?);
                 self.player_sig = player_sig(g, &self.clothing);
@@ -1131,6 +1180,8 @@ impl MenuHandler for TrainerMenu {
                 viper::log!("anim: loop {}", on_off(on));
             }
             Event::Selected { page: ANIMS, row } if row == anims::CLIPS.len() + 1 => anims::stop(g, &self.anims),
+            Event::Selected { page: VEHICLE, row: VEHICLE_SPAWN_SETTINGS } => menu.push(spawnset::page()),
+            Event::Toggled { page: spawnset::PAGE, row, on } => spawnset::toggled(g, row, on),
             Event::Selected { page: VEHICLE, row: VEHICLE_SPAWN } => {
                 let page = self.class_page(g);
                 menu.push(page);
@@ -1234,6 +1285,17 @@ impl MenuHandler for TrainerMenu {
                 menu.push(Page::new(CHAOS_FX, "Try an effect", rows));
             }
             Event::Selected { page: CHAOS_FX, row } => chaos::try_one(g, &self.chaos, row),
+            Event::Adjusted { page: WORLD, row: WORLD_TRAFFIC, delta } => {
+                use core::sync::atomic::Ordering::Relaxed;
+                // Stops at 0x and 3x rather than wrapping from one end to the other.
+                let i = (TRAFFIC.load(Relaxed) as i64 + delta as i64).clamp(0, TRAFFIC_STEPS.len() as i64 - 1) as usize;
+                set_traffic(g, i)?;
+                TRAFFIC.store(i, Relaxed);
+                let rows = Self::world_page(g).rows;
+                if let Some(p) = menu.page_mut() {
+                    p.set_rows(rows);
+                }
+            }
             Event::Selected { page: WORLD, row: WORLD_CLEAR } => {
                 let (vehicles, people) = g.clear_area(CLEAR_RADIUS)?;
                 say(g, &alloc::format!("Cleared {vehicles} vehicles and {people} people"));

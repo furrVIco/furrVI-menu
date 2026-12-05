@@ -233,6 +233,8 @@ pub fn play(g: &Game<'_>, st: &Shared, i: usize) {
     let mut started_at: Option<u64> = None;
     let mut checked = false;
     let mut mapped = false;
+    // whether this play is the clip's first this session (only that one is traced)
+    let mut trace_ok: Option<bool> = None;
     // set once the dance's length (`len_ms`) has passed and the clip was told to stop
     let mut cut = false;
     // starts repeated because the game didn't report the clip playing (see below)
@@ -258,7 +260,11 @@ pub fn play(g: &Game<'_>, st: &Shared, i: usize) {
             return Ok(Flow::Continue);
         };
         let me = commands::player_ped(g);
-        if TRACE_ALL || CLIPS[i].label == TRACED {
+        let first = *trace_ok.get_or_insert_with(|| {
+            let bit = 1u64 << (i % 64);
+            TRACED_CLIPS.fetch_or(bit, core::sync::atomic::Ordering::Relaxed) & bit == 0
+        });
+        if first && (TRACE_ALL || CLIPS[i].label == TRACED) {
             if !mapped {
                 viper::log!("anim-trace: clip {} ({} / {})", CLIPS[i].label, using.0, using.1);
             }
@@ -311,6 +317,9 @@ pub fn play(g: &Game<'_>, st: &Shared, i: usize) {
 const TRACED: &str = "Take the L";
 /// Trace every clip (Jason's own clips calibrate the skeleton the game animates: 2026-11-29).
 const TRACE_ALL: bool = true;
+/// The clips traced this session (bit i = CLIPS[i]): a clip is traced on its first play only (2026-12-02: a
+/// looping emote left on for 5 hours was traced every loop).
+static TRACED_CLIPS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 /// How long after the clip starts the tracer logs, in ms.
 const TRACE_MS: u64 = 4_000;
 /// Jason's skeleton bones (SixNG `jason.glb`), looked up in game by name: the tracer asks the game

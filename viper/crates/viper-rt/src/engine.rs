@@ -2274,6 +2274,20 @@ pub fn cheat_spawn_vehicle(model_hash: u64) {
     game_fn!(g::CHEAT_SPAWN_VEHICLE, fn(u64))(model_hash);
 }
 
+/// The vehicle cheat's handle of its last vehicle (Xbox 1.0.2.1). [`cheat_spawn_vehicle`] deletes the
+/// vehicle this names, then sets its low 17 bits (`| 0x1FFFF`: no vehicle). Read from the cheat's code
+/// (`0x3011D30`, 2026-12-01).
+const CHEAT_VEHICLE_HANDLE_RVA: u32 = 0x06A9_3230;
+
+/// Makes the vehicle cheat forget its last vehicle, so the next [`cheat_spawn_vehicle`] leaves that one
+/// in the world instead of deleting it.
+pub fn cheat_forget_vehicle() {
+    let a = game_addr(CHEAT_VEHICLE_HANDLE_RVA);
+    // SAFETY: the cheat's own global (a handle the game ORs with 0x1FFFF itself to clear it); written
+    // on the game's script thread, as the cheat runs.
+    unsafe { wr::<u32>(a, rd::<u32>(a) | 0x1FFFF) }
+}
+
 pub mod files;
 pub mod fire;
 

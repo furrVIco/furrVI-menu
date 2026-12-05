@@ -118,7 +118,8 @@ void LogOverlayStatusIfChanged() {
         return;
     logged = true;
     last = s;
-    const char* src = s.source == overlay::QueueSource::Creation          ? "creation hook"
+    const char* src = s.source == overlay::QueueSource::Host              ? "host present"
+                      : s.source == overlay::QueueSource::Creation        ? "creation hook"
                       : s.source == overlay::QueueSource::ExecuteFallback ? "ExecuteCommandLists"
                                                                           : "none";
     SHVI_LOG("overlay status: %s, queue via %s, %ux%u format %u, %llu frames drawn%s",
@@ -516,7 +517,10 @@ int Start(HostInfo hostIn, bool hosted) {
     // T7.1 overlay: generic DXGI hooks, in before the host creates its swap chain when we can.
     // A failure is logged and the hook runs on without drawing.
     // shvi\overlay.off: no DXGI hooks at all (to tell the overlay's effects apart from the host's).
-    if (GetFileAttributesW((host.exeDir + L"\\shvi\\overlay.off").c_str()) != INVALID_FILE_ATTRIBUTES) {
+    // shvi\overlay.on wins over it (2026-12-03): a player's FurrVI launcher writes overlay.off on every launch, and
+    // the multiplayer plugin's chat and name tags draw on the overlay.
+    bool overlayOn = GetFileAttributesW((host.exeDir + L"\\shvi\\overlay.on").c_str()) != INVALID_FILE_ATTRIBUTES;
+    if (!overlayOn && GetFileAttributesW((host.exeDir + L"\\shvi\\overlay.off").c_str()) != INVALID_FILE_ATTRIBUTES) {
         SHVI_LOG("overlay: off (shvi\\overlay.off)");
     } else if (overlay::Install(&overlay::GlobalDrawList())) {
         bool pattern = GetFileAttributesW((host.exeDir + L"\\shvi\\overlay_test.on").c_str()) != INVALID_FILE_ATTRIBUTES;
@@ -579,4 +583,9 @@ extern "C" __declspec(dllexport) int __cdecl victory_on_title_mapped(const shvi:
 
 extern "C" __declspec(dllexport) const shvi_api* shvi_get_api(std::uint32_t abiMajor) {
     return abiMajor == SHVI_ABI_MAJOR ? &shvi::g_api : nullptr;
+}
+
+extern "C" __declspec(dllexport) void __cdecl shvi_host_overlay(IDXGISwapChain3* chain,
+                                                              ID3D12CommandQueue* queue) {
+    shvi::overlay::HostPresent(chain, queue);
 }

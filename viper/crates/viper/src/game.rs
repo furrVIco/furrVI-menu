@@ -121,6 +121,8 @@ enum VehicleSettle {
         since: u64,
         veh: Option<(usize, u32)>,
         placed: bool,
+        /// Seat the player once it's ready; `false` leaves it on the ground beside them.
+        seat: bool,
     },
 }
 
@@ -239,10 +241,15 @@ impl State {
             // SAFETY: the slot check above proves the vehicle is still the same live vehicle.
             unsafe {
                 if engine::add_entity_to_world_and_wake(p.veh) {
+                    crate::log!("spawn: vehicle {:#x} added to the world ({} ms after creation)", p.veh, now.saturating_sub(p.since));
                     return false;
                 }
             }
-            now.saturating_sub(p.since) < VEHICLE_PHYSICS_WAIT_MS
+            if now.saturating_sub(p.since) >= VEHICLE_PHYSICS_WAIT_MS {
+                crate::log!("spawn: vehicle {:#x} never got a physics instance; not added to the world", p.veh);
+                return false;
+            }
+            true
         });
         self.arming.retain(|a| {
             if Pool::Peds.slot_of(a.ped) != Some(a.slot) {
@@ -364,6 +371,12 @@ impl State {
             if placed_now {
                 let p = engine::position(veh);
                 crate::log!("spawn settle: on ground at ({:.1}, {:.1}, {:.1})", p.x, p.y, p.z);
+            }
+            let seat = !matches!(self.vehicle_settle, Some(VehicleSettle::AwaitCheat { seat: false, .. }));
+            if !seat {
+                crate::log!("spawn settle: placed (not seated, as asked)");
+                self.vehicle_settle = None;
+                return;
             }
             if engine::seat_ped(ped, veh, SEAT_DRIVER) {
                 crate::log!("spawn settle: seated (visible)");
@@ -664,6 +677,17 @@ impl<'r> Game<'r> {
     /// returned from an action, that makes VIper retry the action until the model is in or
     /// `viper.model_wait_ms` has passed.
     pub fn spawn_vehicle(&self, model: Model, at: Vec3, heading: f32) -> Result<Vehicle<'_>> {
+        self.spawn_vehicle_with(model, at, heading, true)
+    }
+
+    /// Spawns a vehicle of a loaded vehicle model at `at`, facing `heading` (radians), and leaves it
+    /// there: it isn't moved beside the player and the player isn't seated (e.g. another player's car
+    /// in multiplayer). Errors as [`Game::spawn_vehicle`].
+    pub fn spawn_vehicle_at(&self, model: Model, at: Vec3, heading: f32) -> Result<Vehicle<'_>> {
+        self.spawn_vehicle_with(model, at, heading, false)
+    }
+
+    fn spawn_vehicle_with(&self, model: Model, at: Vec3, heading: f32, beside_player: bool) -> Result<Vehicle<'_>> {
         if !at.is_finite() || !heading.is_finite() {
             return Err(Error::InvalidArgument("position and heading must be finite"));
         }
@@ -692,11 +716,19 @@ impl<'r> Game<'r> {
             self.state.borrow_mut().vehicle_params.push((p, self.now));
         }
         let v = Vehicle::from_ptr(ptr).ok_or(Error::Refused("vehicle creation"))?;
+        // Into the world scene (and its physics woken) once the world entity manager has attached the
+        // physics instance: registration alone left directly created cars out of the scene, invisible
+        // while reporting a drawable and physics (FurrVI MP spawn test, 2026-12-02). World_Add is a
+        // no-op for an entity already in the world.
+        self.state.borrow_mut().pending_vehicle_physics.push(PendingVehiclePhysics { veh: ptr, slot: v.slot, since: self.now });
         // Physics often isn't ready on the create frame — place-on-ground is a no-op then and the
         // car hangs. Snap beside the ped now; `finish_vehicle_settle` waits for physics, places,
         // and seats.
         let ped = engine::local_ped();
-        if let Some(ped_slot) = Pool::Peds.slot_of(ped) {
+        if !beside_player {
+            // Left where asked: on the ground there once physics is ready is the caller's business.
+            let _ = unsafe { engine::flip_upright(ptr) };
+        } else if let Some(ped_slot) = Pool::Peds.slot_of(ped) {
             // SAFETY: live ped/vehicle from the checks above.
             unsafe {
                 let feet = engine::position(ped);
@@ -751,6 +783,12 @@ impl<'r> Game<'r> {
         best.and_then(|(_, v)| Vehicle::from_ptr(v)).ok_or(Error::NotFound)
     }
 
+    /// Keeps the last vehicle spawned with [`Game::spawn_vehicle_cheat`]: the next cheat spawn leaves it
+    /// in the world instead of deleting it.
+    pub fn keep_cheat_vehicle(&self) {
+        engine::cheat_forget_vehicle();
+    }
+
     /// Spawns a vehicle through the game's own vehicle cheat: the game loads the model (even one
     /// that isn't streamed in) and places the vehicle next to the player shortly after this returns.
     ///
@@ -773,6 +811,12 @@ impl<'r> Game<'r> {
     /// places it, and seats the player. Prefer this over [`Game::spawn_vehicle`] right after a
     /// cheat: `CREATE_VEHICLE_FROM_PARAMS` often yields an invisible car under Victory.
     pub fn await_cheat_vehicle(&self, model: Model) -> Result<()> {
+        self.await_cheat_vehicle_seat(model, true)
+    }
+
+    /// As [`Game::await_cheat_vehicle`], seating the player only when `seat` (otherwise the car is
+    /// placed on the ground beside them and left there).
+    pub fn await_cheat_vehicle_seat(&self, model: Model, seat: bool) -> Result<()> {
         let _ = engine::lookup_model(model.hash()).ok_or(Error::UnknownModel)?;
         let ped = engine::local_ped();
         let ped_slot = Pool::Peds.slot_of(ped).ok_or(Error::Refused("no player ped"))?;
@@ -783,6 +827,7 @@ impl<'r> Game<'r> {
             since: self.now,
             veh: None,
             placed: false,
+            seat,
         });
         Ok(())
     }
@@ -1029,10 +1074,14 @@ impl Player<'_> {
 
     /// Warps out of the current vehicle (if any) and leaves the vehicle where it is. No-op when on
     /// foot.
+    ///
+    /// Through the game's own leave-vehicle task (its warp exit), so the vehicle lets go of the seat too.
+    /// Clearing only the ped's in-vehicle state (as [`Player::abandon_vehicle`] still does, the vehicle being
+    /// deleted after) left the player out of the seat but still held by the vehicle, unable to get out
+    /// (chaos "Kicked Out Of The Car", 2026-12-01).
     pub fn warp_out(&self) -> Result<()> {
-        let ped = self.live()?;
-        // SAFETY: live ped.
-        unsafe { engine::warp_out_of_vehicle(ped) };
+        let Some(v) = self.vehicle()? else { return Ok(()) };
+        self.leave_vehicle_flags(&v, crate::tasks::LEAVE_WARP)?;
         Ok(())
     }
 
@@ -1101,6 +1150,29 @@ impl Player<'_> {
             since: self.now,
         });
         crate::log!("teleport: to the waypoint at ({x:.1}, {y:.1}), waiting at height {high:.1}");
+        Ok(())
+    }
+
+    /// Teleports the player to (x, y) on the ground, as [`Player::teleport_to_waypoint`] does for the map
+    /// waypoint: it waits above the spot until the collision there has loaded, then puts the player down on it.
+    /// Out of a vehicle only ([`Error::Refused`] otherwise).
+    pub fn teleport_to_ground(&self, x: f32, y: f32) -> Result<()> {
+        let ped = self.live()?;
+        if self.vehicle()?.is_some() {
+            return Err(Error::Refused("get out of the vehicle first"));
+        }
+        let high = engine::terrain_height(x, y).map_or(1000.0, |h| h + 10.0);
+        // SAFETY: `live` checked the ped.
+        unsafe { engine::set_ped_position(ped, Vec3::new(x, y, high), true) };
+        self.state.borrow_mut().teleport = Some(Teleport {
+            ped,
+            slot: self.slot,
+            x,
+            y,
+            high,
+            since: self.now,
+        });
+        crate::log!("teleport: to the ground at ({x:.1}, {y:.1}), waiting at height {high:.1}");
         Ok(())
     }
 

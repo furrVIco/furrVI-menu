@@ -27,7 +27,9 @@ struct DrawItem {
 };
 
 // Faces the overlay loads (from the system font folder; the built-in font when a file is missing).
-inline constexpr int kFontRegular = 0, kFontBold = 1, kFontDisplay = 2, kFontCount = 3;
+// kFontBrand: an optional face from <shvi_core folder>\fonts\brand.ttf (FurrVI ships Montserrat SemiBold there for
+// its menu look); without the file it draws with the bold face.
+inline constexpr int kFontRegular = 0, kFontBold = 1, kFontDisplay = 2, kFontBrand = 3, kFontCount = 4;
 using Frame = std::vector<DrawItem>;
 
 class DrawList {

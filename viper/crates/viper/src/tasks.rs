@@ -184,6 +184,9 @@ impl DrivingStyle {
     pub const NORMAL: Self = Self(0x0010_4083);
 }
 
+/// [`Ped::leave_vehicle_flags`]: out of the vehicle at once, the game's own warp exit (GTA's flag 16).
+pub const LEAVE_WARP: u32 = 16;
+
 impl Ped<'_> {
     fn task(&self, kind: TaskKind) -> Result<Task> {
         Ok(Task { ped: self.handle()?, kind })
@@ -331,8 +334,14 @@ impl Ped<'_> {
 
     /// Gets out of `vehicle`.
     pub fn leave_vehicle(&self, vehicle: &Vehicle<'_>) -> Result<Task> {
+        self.leave_vehicle_flags(vehicle, 0)
+    }
+
+    /// Gets out of `vehicle` with the game's exit flags (as GTA's `TASK_LEAVE_VEHICLE`: 0 a normal exit,
+    /// [`LEAVE_WARP`] straight out at once).
+    pub fn leave_vehicle_flags(&self, vehicle: &Vehicle<'_>, flags: u32) -> Result<Task> {
         let mut a = Args::new();
-        a.handle(self.handle()?).handle(vehicle.handle()?).u32(0).i32(-1);
+        a.handle(self.handle()?).handle(vehicle.handle()?).u32(flags).i32(-1);
         call(&g::TASK_LEAVE_VEHICLE, &a);
         self.task(TaskKind::LEAVE_VEHICLE)
     }

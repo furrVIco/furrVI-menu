@@ -244,9 +244,10 @@ impl Game<'_> {
         Ok(unsafe { raw::call(&cmd::IS_EXPLOSION_IN_SPHERE, &a, 1) }.bool())
     }
 
-    /// Caps how much moving traffic the game puts around the player (0 none, 1 the game's own
-    /// amount; it can only lower it), or gives the game its own amount back (`None`). Held until
-    /// changed; vehicles already out drive on and are not replaced.
+    /// Scales how much moving traffic the game puts around the player (0 none, 1 the game's own
+    /// amount, up to 3; above 1 the game's own population budget may still cap it), or gives the
+    /// game its own amount back (`None`). Held until changed; vehicles already out drive on and
+    /// are not replaced.
     pub fn set_traffic_density(&self, density: Option<f32>) -> Result<()> {
         self.density(density, &cmd::SET_RANDOM_VEHICLE_DENSITY, &cmd::RESET_RANDOM_VEHICLE_DENSITY)
     }
@@ -257,14 +258,15 @@ impl Game<'_> {
     }
 
     fn density(&self, density: Option<f32>, set: &Command, reset: &Command) -> Result<()> {
+        const MAX_DENSITY: f32 = 3.0;
         match density {
-            Some(d) if (0.0..=1.0).contains(&d) => {
+            Some(d) if (0.0..=MAX_DENSITY).contains(&d) => {
                 let mut a = Args::new();
                 a.f32(d);
                 // SAFETY: (f32).
                 unsafe { raw::call(set, &a, 0) };
             }
-            Some(_) => return Err(Error::InvalidArgument("the density is 0 to 1")),
+            Some(_) => return Err(Error::InvalidArgument("the density is 0 to 3")),
             None => {
                 call0(reset, 0);
             }
