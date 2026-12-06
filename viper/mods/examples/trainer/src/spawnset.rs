@@ -2,7 +2,7 @@
 //! the previous vehicle, and what it comes with (engine running, invincible, clean). Kept in the mod's store,
 //! so they last between sessions.
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use viper::{Flow, Game, Model, Page, Result, Row};
 
@@ -20,18 +20,31 @@ const fn setting(key: &'static str, label: &'static str, help: &'static str, on:
     Setting { key, label, help, on: AtomicBool::new(on) }
 }
 
-static SETTINGS: [Setting; 5] = [
+static SETTINGS: [Setting; 6] = [
     setting("spawn.sit", "Sit in vehicle", "Puts you in the driver's seat. Off: it's parked beside you.", true),
     setting("spawn.delete", "Delete previous vehicle", "Removes the vehicle you spawned (or are in) before. Off: it stays where it is.", true),
     setting("spawn.engine", "Engine running", "Starts the engine as it arrives.", true),
     setting("spawn.invincible", "Invincible", "The new vehicle takes no damage.", false),
     setting("spawn.clean", "Clean", "Arrives repaired and spotless.", true),
+    setting(
+        "spawn.calm",
+        "Never wanted for 3 s",
+        "Turns on Never wanted as you spawn and off again 3 seconds later. Does nothing if Never wanted is already on.",
+        true,
+    ),
 ];
 const SIT: usize = 0;
 const DELETE: usize = 1;
 const ENGINE: usize = 2;
 const INVINCIBLE: usize = 3;
 const CLEAN: usize = 4;
+const CALM: usize = 5;
+
+/// How long "Never wanted for 3 s" lasts.
+const CALM_MS: u64 = 3_000;
+/// Whether Never wanted is on because of a spawn (so its timer may turn it off), and which spawn's timer counts.
+static CALM_ON: AtomicBool = AtomicBool::new(false);
+static CALM_GEN: AtomicU32 = AtomicU32::new(0);
 
 /// How long to look for the spawned vehicle to set it up, and how close to the player it is.
 const FIND_MS: u64 = 8_000;
@@ -69,9 +82,17 @@ pub fn toggled(g: &Game<'_>, row: usize, value: bool) {
 
 /// Spawns `model` the way the settings say.
 pub fn spawn(g: &Game<'_>, model: Model) -> Result<()> {
+    spawn_with(g, model, None)
+}
+
+/// Spawns `model`; `delete` overrides the "Delete previous vehicle" setting (a repaint replaces the car).
+pub fn spawn_with(g: &Game<'_>, model: Model, delete: Option<bool>) -> Result<()> {
     let me = g.player()?;
     let sit = on(SIT);
-    let delete = on(DELETE);
+    let delete = delete.unwrap_or_else(|| on(DELETE));
+    if on(CALM) {
+        calm_window(g);
+    }
     if me.vehicle()?.is_some() {
         if delete {
             // out of the current vehicle and it's deleted
@@ -93,6 +114,47 @@ pub fn spawn(g: &Game<'_>, model: Model) -> Result<()> {
         set_up_when_here(g, model);
     }
     Ok(())
+}
+
+/// Never wanted for [`CALM_MS`] from now (a spawn within the window extends it). Left alone when the player
+/// already has Never wanted on themselves.
+fn calm_window(g: &Game<'_>) {
+    let already = g.max_wanted_level() == 0;
+    if already && !CALM_ON.load(Ordering::Relaxed) {
+        return;
+    }
+    if !already {
+        if !crate::request_shvi_cmd(b"player.neverwanted on
+") {
+            viper::log!("spawn calm: SHVI never wanted request failed; using the engine only");
+        }
+        if let Err(e) = g.player().and_then(|me| me.never_wanted(true)) {
+            viper::log!("spawn calm: never wanted on failed: {e}");
+            return;
+        }
+        CALM_ON.store(true, Ordering::Relaxed);
+        viper::log!("spawn calm: never wanted on for {CALM_MS} ms");
+    } else {
+        viper::log!("spawn calm: window extended to {CALM_MS} ms from now");
+    }
+    let gen = CALM_GEN.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+    g.after(CALM_MS, move |g| {
+        if CALM_GEN.load(Ordering::Relaxed) != gen || !CALM_ON.swap(false, Ordering::Relaxed) {
+            return Ok(());
+        }
+        if !crate::request_shvi_cmd(b"player.neverwanted off
+") {
+            viper::log!("spawn calm: SHVI never wanted off request failed; using the engine only");
+        }
+        g.player()?.never_wanted(false)?;
+        viper::log!("spawn calm: never wanted off");
+        Ok(())
+    });
+}
+
+/// The player toggled Never wanted themselves: a running spawn window must not turn it off.
+pub fn calm_cancel() {
+    CALM_ON.store(false, Ordering::Relaxed);
 }
 
 /// Sets the spawned vehicle up (engine, invincible, clean) once it's there: the one you're in, or the nearest
@@ -126,6 +188,10 @@ fn set_up_when_here(g: &Game<'_>, model: Model) {
         }
         if on(INVINCIBLE) {
             let _ = v.set_invincible(true);
+            // no dents either; SHVI's calls reach the vehicle you're in, so only when sitting in it
+            if sit {
+                crate::invincible_looks(g, true);
+            }
         }
         if on(ENGINE) {
             let _ = v.set_engine_on(true, true, false);

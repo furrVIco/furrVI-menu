@@ -1153,6 +1153,30 @@ site!(
     /// `ShaderParams* Entity_GetShaderParams(drawable)`; the drawable is `*(entity + ENTITY_DRAWABLE)`.
     ENTITY_SHADER_PARAMS, 0x04F5_6F90, [0x48 0x83 0xc1 0x18 0xba 0x15 0x00 0x00 0x00 0xe9 0x32 0x96 0x11 0x00]);
 pub const ENTITY_DRAWABLE: usize = 0x28;
+site!(
+    /// `void Drawable_Invalidate(drawable, u8 flags)`: the refresh the vehicle appearance update
+    /// (RVA 0x3D43000) calls with flags 0x18 on `*(entity + ENTITY_DRAWABLE)` after fitting an item
+    /// (bit 8: sets +0xB19 bit 2 and calls the object's vtable slot 13; bits 4 / 0x10: +0xB19 bit 1).
+    DRAWABLE_INVALIDATE, 0x0136_3A20, [0x56 0x57 0x53 0x48 0x83 0xec 0x20 0x89 0xd3 0x48 0x89 0xce 0xf6 0xc2 0x08 0x75 0x0d 0xf6 0xc3 0x04 0x75 0x3a 0xf6 0xc3]);
+site!(
+    /// `void Appearance_Refresh(appearance)`: marks the vehicle appearance component dirty
+    /// (+[`APPEARANCE_DIRTY`] |= 0x20) and calls its vtable slot 4, which queues it for the appearance
+    /// update pass (RVA 0x300240: rebuilds the appearance and pushes it to the drawable, then clears
+    /// the bit). What the game's own paint variation setter ([`VEHICLE_SET_PAINT_VARIATION`]) does after
+    /// changing the index (2026-12-06).
+    APPEARANCE_REFRESH, 0x0067_64C0, [0x80 0x89 0xe9 0x04 0x00 0x00 0x20 0x48 0x8b 0x01 0x48 0xff 0x60 0x20]);
+site!(
+    /// `void Vehicle_SetPaintVariation(CVehicle*, u8 index)`: the game's own colour-variation setter
+    /// (a vehicle setup routine at RVA 0x31192EC calls it). Ignores an index at or past the model's
+    /// variation count, writes +[`APPEARANCE_PAINT_VARIATION`], then refreshes the appearance.
+    VEHICLE_SET_PAINT_VARIATION, 0x01A1_FE50, [0x56 0x57 0x55 0x53 0x48 0x83 0xec 0x28 0x48 0x89 0xce 0x8b 0x89 0x9c 0x00 0x00 0x00 0x89 0xd3 0xe8 0x58 0x00 0x00 0x00]);
+/// Appearance component: the model's paint variation set (`*const`; +0x10 → table, its `u16` count at
+/// +0x20; 64-byte entries at +0x18, each a list of per-material paint hashes).
+pub const APPEARANCE_PAINT_SET: usize = 0x20;
+/// Appearance component: the paint variation index (`u8`, picked at random when the car is made).
+pub const APPEARANCE_PAINT_VARIATION: usize = 0x61;
+/// Appearance component: update flags (`u8`; 0x20 = queued for the appearance update pass).
+pub const APPEARANCE_DIRTY: usize = 0x4E9;
 /// Shader params: the vehicle's own dirt level (f32 0..1, what [`SET_VEHICLE_DIRT_LEVEL`] writes).
 pub const SHADER_DIRT: usize = 0x678;
 site!(
@@ -1245,8 +1269,18 @@ pub const APPEARANCE_INSTALLED_MAX: u32 = 256;
 pub const APPEARANCE_ITEM_DEF_USABLE: usize = 25;
 pub const APPEARANCE_ITEM_DEF_HASH: usize = 32;
 pub const APPEARANCE_ITEM_DEF_SLOT: usize = 40;
+/// `*const SlotDef` in an item definition; the slot's name hash (`joaat("tracker")`, `joaat("cargo")`) is a `u32`
+/// at +[`APPEARANCE_SLOT_DEF_NAME`] (read by 0x141244DC0, behind native 0x5F92584040AFFA8B).
+pub const APPEARANCE_ITEM_DEF_SLOT_DEF: usize = 0x10;
+pub const APPEARANCE_SLOT_DEF_NAME: usize = 0xC;
 /// More allowed items than this means the component isn't what VIper expects: it is not read.
 pub const APPEARANCE_ITEMS_MAX: u32 = 512;
+/// The vehicle's body paint on its appearance component: a `u32` colour, bytes red, green, blue, alpha
+/// (sRGB, alpha 0xFF). Found 2026-12-06 in a memory dump of 4 cars, each holding a colour from its
+/// model's paint palette here (intruder `57 00 00 FF` = palette `#570000`, bus2 `#ADADAD`, comet7
+/// white). Whether the game draws a changed value without rebuilding the car is what the trainer's
+/// Body paint tests.
+pub const APPEARANCE_PAINT: usize = 0x28;
 /// The entity-component world the component functions take (a game global; checked for null).
 pub const ECS_WORLD: u32 = 0x0AB5_6E30;
 pub const VEH_DAMAGE_PROOF_ALL: u8 = 0b111;
@@ -2760,6 +2794,12 @@ command!(
     /// `(Handle vehicle, u32 item_hash)`: installs an allowed customisation item on the vehicle's appearance component. Caller must verify [`VEHICLE_APPEARANCE_COMPONENT`] is non-null.
     ADD_VEHICLE_CUSTOM_ITEM, 0xBAF45734DD937C4E, 0x04A8CF40, [0x56 0x57 0x48 0x83 0xec 0x38 0x83 0x79 0x10 0x00 0x48 0x89 0xce 0x78 0x35 0x48], 0x04A8CF87, [0x48 0xb9 0x4e 0x7c 0x93 0xdd 0x34 0x57 0xf4 0xba]);
 command!(
+    /// `(Handle vehicle, u32 slot_name_hash) -> u32`: the item fitted in the named slot (scripts pass
+    /// `joaat("tracker")`, `joaat("cargo")`), 0 when none. 0x141244DC0 walks the fitted item list of the
+    /// vehicle's item component and matches each item's slot definition (+0x10, name at +0xC); returns the
+    /// item hash (+0x20).
+    GET_VEHICLE_ITEM_IN_SLOT, 0x5F92584040AFFA8B, 0x04A82780, [0x56 0x57 0x48 0x83 0xec 0x38 0x83 0x79 0x10 0x00 0x48 0x89 0xce 0x78 0x3e 0x48], 0x04A827D0, [0x48 0xb9 0x8b 0xfa 0xaf 0x40 0x40 0x58 0x92 0x5f]);
+command!(
     /// `(Handle vehicle, u32 item_hash)`: removes a customisation item from the vehicle's appearance component. Caller must verify [`VEHICLE_APPEARANCE_COMPONENT`] is non-null.
     REMOVE_VEHICLE_CUSTOM_ITEM, 0xF8D9720AB9633C40, 0x04A7E390, [0x56 0x57 0x48 0x83 0xec 0x38 0x83 0x79 0x10 0x00 0x48 0x89 0xce 0x78 0x35 0x48], 0x04A7E3D7, [0x48 0xb9 0x40 0x3c 0x63 0xb9 0x0a 0x72 0xd9 0xf8]);
 command!(
@@ -2981,6 +3021,7 @@ pub const COMMANDS: &[Command] = &[
     GET_VEHICLE_PART_STATE,
     ADD_VEHICLE_CUSTOM_ITEM,
     REMOVE_VEHICLE_CUSTOM_ITEM,
+    GET_VEHICLE_ITEM_IN_SLOT,
     IS_VEHICLE_TYRE_BURST,
     SET_VEHICLE_TYRE_BURST,
     SET_VEHICLE_TYRE_FIXED,
@@ -3099,6 +3140,9 @@ pub const SUPPORTED: Build = Build {
         VEHICLE_PART_HEALTH,
         VEHICLE_PART_RESTORE,
         ENTITY_SHADER_PARAMS,
+        DRAWABLE_INVALIDATE,
+        APPEARANCE_REFRESH,
+        VEHICLE_SET_PAINT_VARIATION,
         SHADER_SET_DIRT,
         CVEHICLE_SET_HEADING,
         ENTITY_SET_POSITION,
@@ -3665,6 +3709,8 @@ pub const SUPPORTED: Build = Build {
         ADD_VEHICLE_CUSTOM_ITEM.id,
         REMOVE_VEHICLE_CUSTOM_ITEM.handler,
         REMOVE_VEHICLE_CUSTOM_ITEM.id,
+        GET_VEHICLE_ITEM_IN_SLOT.handler,
+        GET_VEHICLE_ITEM_IN_SLOT.id,
         IS_VEHICLE_TYRE_BURST.handler,
         IS_VEHICLE_TYRE_BURST.id,
         SET_VEHICLE_TYRE_BURST.handler,

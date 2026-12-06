@@ -105,6 +105,53 @@ impl Vehicle<'_> {
         Ok((q(c[0]), q(c[1]), q(c[2])))
     }
 
+    /// The vehicle's body paint (red, green, blue, sRGB) from its appearance component.
+    /// [`Error::NotFound`] when it has none.
+    pub fn paint(&self) -> Result<(u8, u8, u8)> {
+        let v = self.live()?;
+        // SAFETY: `live` checked the vehicle.
+        let c = unsafe { engine::vehicle_paint(v) }.ok_or(Error::NotFound)?;
+        Ok((c[0], c[1], c[2]))
+    }
+
+    /// Sets the vehicle's body paint (red, green, blue, sRGB) on its appearance component.
+    /// [`Error::NotFound`] when it has none.
+    pub fn set_paint(&self, r: u8, g_: u8, b: u8) -> Result<()> {
+        let v = self.live()?;
+        // SAFETY: `live` checked the vehicle.
+        if unsafe { engine::set_vehicle_paint(v, [r, g_, b, 0xFF]) } {
+            Ok(())
+        } else {
+            Err(Error::NotFound)
+        }
+    }
+
+    /// The vehicle's paint variation `(index, count)`: the colour scheme the game picked from the
+    /// model's set when the car was made. [`Error::NotFound`] without one.
+    pub fn paint_variation(&self) -> Result<(u8, u16)> {
+        let v = self.live()?;
+        // SAFETY: `live` checked the vehicle.
+        unsafe { engine::vehicle_paint_variation(v) }.ok_or(Error::NotFound)
+    }
+
+    /// Picks the model's paint variation `index` through the game's own setter.
+    pub fn set_paint_variation(&self, index: u8) -> Result<()> {
+        let v = self.live()?;
+        // SAFETY: `live` checked the vehicle.
+        if unsafe { engine::set_vehicle_paint_variation(v, index) } {
+            Ok(())
+        } else {
+            Err(Error::Refused("no such paint variation on this vehicle"))
+        }
+    }
+
+    /// The appearance component's update flags (0x20 while an update is queued), for logging.
+    pub fn appearance_flags(&self) -> Result<u8> {
+        let v = self.live()?;
+        // SAFETY: `live` checked the vehicle.
+        unsafe { engine::vehicle_appearance_flags(v) }.ok_or(Error::NotFound)
+    }
+
     /// The vehicle's part state flags (empty for vehicles without them, e.g. ones VIper spawned).
     pub fn parts(&self) -> Result<Vec<VehiclePart>> {
         let v = self.live()?;
@@ -174,6 +221,23 @@ impl Vehicle<'_> {
         // SAFETY: (Handle, u32).
         unsafe { raw::call(&g::REMOVE_VEHICLE_CUSTOM_ITEM, &a, 0) };
         Ok(())
+    }
+
+    /// Every item (allowed or fitted) in the slot named `slot_name_hash`.
+    pub fn items_in_named_slot(&self, slot_name_hash: u32) -> Result<Vec<u32>> {
+        let v = self.live()?;
+        // SAFETY: `live` checked the vehicle.
+        Ok(unsafe { engine::vehicle_items_in_named_slot(v, slot_name_hash) })
+    }
+
+    /// The item fitted in the slot named `slot_name_hash` (e.g. `joaat("tracker")`), if any.
+    pub fn item_in_slot(&self, slot_name_hash: u32) -> Result<Option<u32>> {
+        self.live()?;
+        let mut a = Args::new();
+        a.handle(self.entity().handle()?).u32(slot_name_hash);
+        // SAFETY: (Handle, u32) -> int.
+        let h = unsafe { raw::call(&g::GET_VEHICLE_ITEM_IN_SLOT, &a, 1) }.u32();
+        Ok((h != 0).then_some(h))
     }
 
     /// Whether the tyre at `wheel` is burst (`on_rim = true` checks if it is completely on the

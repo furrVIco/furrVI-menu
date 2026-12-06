@@ -973,6 +973,92 @@ pub unsafe fn vehicle_parts(veh: usize) -> Vec<u32> {
     out
 }
 
+/// Diagnostics (paint probe, 2026-12-06): the entity's shader parameters block, its vehicle
+/// appearance component and its part state component (0 when it has none).
+///
+/// # Safety
+/// `ent` must be a live `CVehicle`.
+pub unsafe fn probe_blocks(ent: usize) -> [usize; 3] {
+    let drawable = rd::<usize>(ent + g::ENTITY_DRAWABLE);
+    let params = if plausible(drawable) { game_fn!(g::ENTITY_SHADER_PARAMS, fn(usize) -> usize)(drawable) } else { 0 };
+    let id = entity_id(ent);
+    let appearance = game_fn!(g::VEHICLE_APPEARANCE_COMPONENT, fn(u32) -> usize)(id);
+    let parts = game_fn!(g::VEHICLE_PARTS_COMPONENT, fn(u32) -> usize)(id);
+    [params, appearance, parts]
+}
+
+/// The vehicle's body paint ([`g::APPEARANCE_PAINT`], bytes r, g, b, a), or `None` when it has no
+/// appearance component.
+///
+/// # Safety
+/// `veh` must be a live `CVehicle`.
+pub unsafe fn vehicle_paint(veh: usize) -> Option<[u8; 4]> {
+    let comp = game_fn!(g::VEHICLE_APPEARANCE_COMPONENT, fn(u32) -> usize)(entity_id(veh));
+    plausible(comp).then(|| rd::<[u8; 4]>(comp + g::APPEARANCE_PAINT))
+}
+
+/// Writes the vehicle's body paint ([`g::APPEARANCE_PAINT`]); `false` when it has no appearance
+/// component.
+///
+/// # Safety
+/// `veh` must be a live `CVehicle`.
+pub unsafe fn set_vehicle_paint(veh: usize, rgba: [u8; 4]) -> bool {
+    let comp = game_fn!(g::VEHICLE_APPEARANCE_COMPONENT, fn(u32) -> usize)(entity_id(veh));
+    if !plausible(comp) {
+        return false;
+    }
+    core::ptr::write_volatile((comp + g::APPEARANCE_PAINT) as *mut [u8; 4], rgba);
+    // (DRAWABLE_INVALIDATE(drawable, 0x18) alone was tried in game: no visible change.) The game's own
+    // appearance changes queue the component for its update pass, which rebuilds what's drawn.
+    game_fn!(g::APPEARANCE_REFRESH, fn(usize))(comp);
+    true
+}
+
+/// The vehicle's paint variation: `(index, count)`, `None` when it has no appearance component or no
+/// variation set.
+///
+/// # Safety
+/// `veh` must be a live `CVehicle`.
+pub unsafe fn vehicle_paint_variation(veh: usize) -> Option<(u8, u16)> {
+    let comp = game_fn!(g::VEHICLE_APPEARANCE_COMPONENT, fn(u32) -> usize)(entity_id(veh));
+    if !plausible(comp) {
+        return None;
+    }
+    let set = rd::<usize>(comp + g::APPEARANCE_PAINT_SET);
+    if !plausible(set) {
+        return None;
+    }
+    let table = rd::<usize>(set + 0x10);
+    if !plausible(table) {
+        return None;
+    }
+    Some((rd::<u8>(comp + g::APPEARANCE_PAINT_VARIATION), rd::<u16>(table + 0x20)))
+}
+
+/// Sets the vehicle's paint variation through the game's own setter (it refreshes what's drawn);
+/// `false` when the index is out of range.
+///
+/// # Safety
+/// `veh` must be a live `CVehicle`.
+pub unsafe fn set_vehicle_paint_variation(veh: usize, index: u8) -> bool {
+    match vehicle_paint_variation(veh) {
+        Some((_, n)) if u16::from(index) < n => {
+            game_fn!(g::VEHICLE_SET_PAINT_VARIATION, fn(usize, u32))(veh, u32::from(index));
+            true
+        }
+        _ => false,
+    }
+}
+
+/// The appearance component's update flags ([`g::APPEARANCE_DIRTY`]), for logging.
+///
+/// # Safety
+/// `veh` must be a live `CVehicle`.
+pub unsafe fn vehicle_appearance_flags(veh: usize) -> Option<u8> {
+    let comp = game_fn!(g::VEHICLE_APPEARANCE_COMPONENT, fn(u32) -> usize)(entity_id(veh));
+    plausible(comp).then(|| rd::<u8>(comp + g::APPEARANCE_DIRTY))
+}
+
 /// Whether the vehicle has an appearance component ([`g::VEHICLE_APPEARANCE_COMPONENT`]).
 ///
 /// # Safety
@@ -1004,6 +1090,39 @@ pub unsafe fn vehicle_custom_items(veh: usize) -> Vec<(u32, u32)> {
                 rd::<u32>(def + g::APPEARANCE_ITEM_DEF_HASH),
                 rd::<u32>(def + g::APPEARANCE_ITEM_DEF_SLOT),
             ));
+        }
+    }
+    out
+}
+
+/// Every item (allowed or fitted) whose slot is named `slot_name` (e.g. `joaat("tracker")`).
+pub unsafe fn vehicle_items_in_named_slot(veh: usize, slot_name: u32) -> Vec<u32> {
+    let comp = game_fn!(g::VEHICLE_APPEARANCE_COMPONENT, fn(u32) -> usize)(entity_id(veh));
+    if !plausible(comp) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for (count_at, list_at, max) in [
+        (g::APPEARANCE_ALLOWED_COUNT, g::APPEARANCE_ALLOWED_LIST, g::APPEARANCE_ITEMS_MAX),
+        (g::APPEARANCE_APPLIED_COUNT, g::APPEARANCE_APPLIED_LIST, g::APPEARANCE_INSTALLED_MAX),
+    ] {
+        let n = rd::<u32>(comp + count_at);
+        let list = rd::<usize>(comp + list_at);
+        if n == 0 || n > max || !plausible(list) {
+            continue;
+        }
+        for i in 0..n as usize {
+            let def = rd::<usize>(list + 8 * i);
+            if !plausible(def) {
+                continue;
+            }
+            let slot = rd::<usize>(def + g::APPEARANCE_ITEM_DEF_SLOT_DEF);
+            if plausible(slot) && rd::<u32>(slot + g::APPEARANCE_SLOT_DEF_NAME) == slot_name {
+                let h = rd::<u32>(def + g::APPEARANCE_ITEM_DEF_HASH);
+                if !out.contains(&h) {
+                    out.push(h);
+                }
+            }
         }
     }
     out
