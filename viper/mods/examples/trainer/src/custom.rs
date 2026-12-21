@@ -17,13 +17,10 @@
 //! a fresh car of the same model.
 //! The game can't be asked for most of these, so the menu shows what it last set on this vehicle.
 //!
-//! **Body paint** (2026-12-06). A car's paint lives on its appearance component: the colour scheme
-//! (paint variation, `+0x61`) the game picked from the model's set when it made the car, and a colour
-//! copy (`+0x28`, bytes r, g, b, a, linear). Writing either does nothing on screen until the component is
-//! queued for the game's appearance update, which rebuilds what's drawn: the game's own variation setter
-//! does that ([`viper::Vehicle::set_paint_variation`]) and so does [`viper::Vehicle::set_paint`] now.
-//! (Before, the copy was written without the update, and the menu tried respawning the car with its
-//! palettes filled: neither showed.) Colours are picked in sRGB and stored linear.
+//! **Paint** (2026-12-17). GTA VI has no colour setter: a paint is a customisation item in a paint
+//! slot. The game's catalogue holds thousands of paint items, each with an RGB colour; the menu picks
+//! the nearest one to the requested colour and fits it the way the mod shop does (the item in the slot
+//! off, the new one on). The colour the game shows can differ slightly from the preset.
 
 use alloc::format;
 use alloc::rc::Rc;
@@ -33,7 +30,7 @@ use core::cell::RefCell;
 
 use viper::{Game, Result, Vehicle};
 
-use crate::logic::{mod_label, mod_part, slot_part, vehicle_internal_name, vehicle_mod_name};
+use crate::logic::{mod_label, mod_part, slot_label, slot_part, vehicle_internal_name, vehicle_mod_name};
 use crate::shvi;
 
 /// Dirt levels the game takes (0 clean to 15 filthy).
@@ -89,11 +86,6 @@ const SRGB_TO_LINEAR: [u8; 256] = [
     222, 224, 226, 229, 231, 233, 235, 237, 239, 242, 244, 246, 248, 250, 253, 255,
 ];
 
-/// An sRGB colour as the linear values the game's palettes hold.
-pub fn to_linear(c: [u8; 3]) -> [u8; 3] {
-    [SRGB_TO_LINEAR[c[0] as usize], SRGB_TO_LINEAR[c[1] as usize], SRGB_TO_LINEAR[c[2] as usize]]
-}
-
 /// The sRGB colour closest to a linear one.
 pub fn to_srgb(l: [u8; 3]) -> [u8; 3] {
     let one = |x: u8| {
@@ -120,26 +112,86 @@ pub fn raw_paint(v: &Vehicle<'_>) -> Option<[u8; 3]> {
     v.paint().ok().map(|(r, g, b)| [r, g, b])
 }
 
-/// The paint a vehicle has now, in sRGB.
-pub fn current_paint(v: &Vehicle<'_>) -> Option<[u8; 3]> {
-    raw_paint(v).map(to_srgb)
+/// Puts `item` in the primary paint slot the way the mod shop does: the item in the slot off first,
+/// then the new one on. `Ok(false)` when it was already fitted.
+fn put_paint(v: &Vehicle<'_>, item: u32) -> Result<bool> {
+    let slot = viper::paint::PAINT_SLOT_PRIMARY;
+    let cur = v.item_in_slot(slot)?;
+    if cur == Some(item) {
+        return Ok(false);
+    }
+    viper::log!("paint: {:#x} slot {slot:#x} holds {cur:?}: putting item {item:#x}", v.address());
+    if let Some(c) = cur {
+        v.remove_custom_item(c)?;
+        viper::log!("paint: {:#x} removed item {c:#x}", v.address());
+    }
+    v.add_custom_item(item)?;
+    viper::log!("paint: {:#x} added item {item:#x}", v.address());
+    Ok(true)
 }
 
-/// Paints the car you're in the linear colour `raw` (copy + the game's appearance update); returns what
-/// to report. Logs what the car holds half a second later.
-pub fn repaint(g: &Game<'_>, v: &Vehicle<'_>, label: &str, raw: [u8; 3]) -> String {
-    let before = raw_paint(v);
-    if let Err(e) = v.set_paint(raw[0], raw[1], raw[2]) {
-        return format!("Body paint not set: {e}");
+/// Paints the car you're in the sRGB colour `srgb` with the game's nearest paint item; returns what to
+/// report. Logs what the paint field and the slot hold half a second later.
+pub fn repaint(g: &Game<'_>, v: &Vehicle<'_>, label: &str, srgb: [u8; 3]) -> String {
+    viper::log!("paint: {:#x} {label}: looking up the nearest paint to {srgb:?} in the catalogue", v.address());
+    let Some(paint) = g.nearest_paint(viper::paint::PAINT_SLOT_PRIMARY, srgb) else {
+        viper::log!("paint: catalogue empty: no paint applied");
+        return String::from("Paint: the game's paint catalogue couldn't be read");
+    };
+    match put_paint(v, paint.item) {
+        Ok(fitted) => {
+            viper::log!(
+                "paint: {:#x} {label}: item {:#x} in slot {:#x}, rgb {:?} (asked {:?}){}",
+                v.address(),
+                paint.item,
+                paint.slot,
+                paint.rgb,
+                srgb,
+                if fitted { "" } else { " (already fitted)" }
+            );
+            write_paint_colour(g, v, &paint, label);
+            format!("Paint: {label} ({})", hex(paint.rgb))
+        }
+        Err(e) => format!("Paint not set: {e}"),
     }
+}
+
+/// Writes the colour the fitted paint item carries onto the appearance component and asks the game to
+/// rebuild the car's look.
+///
+/// Fitting the item outside the mod shop left the slot holding it but the body unchanged
+/// (2026-12-18: the slot read back the new item, the car kept its colour), so the colour is written
+/// where the game keeps a car's body colour, and the appearance update queued the way the game's own
+/// paint variation setter does. What the field and the slot hold half a second later is logged.
+fn write_paint_colour(g: &Game<'_>, v: &Vehicle<'_>, paint: &viper::paint::PaintItem, label: &str) {
+    let before = raw_paint(v);
+    let allowed = v.custom_items().map(|c| c.iter().any(|i| i.hash == paint.item)).unwrap_or(false);
+    let wrote = v.set_paint(paint.rgb[0], paint.rgb[1], paint.rgb[2]).is_ok();
     viper::log!(
-        "paint: {:#x} {label}: {before:?} -> {raw:?} (linear), variation {:?}, flags {:?}",
+        "paint: {:#x} {label}: colour {before:?} -> {:?} (written {wrote}, item allowed on this car {allowed}), flags {:?}",
         v.address(),
-        v.paint_variation().ok(),
+        raw_paint(v),
         v.appearance_flags().ok()
     );
-    check_later(g, v.address(), Some(raw));
-    format!("Body paint: {label} ({})", hex(to_srgb(raw)))
+    check_later(g, v.address(), Some(paint.rgb));
+    check_item_later(g, v.address(), paint.item);
+}
+
+/// Logs the primary paint slot's item 0.5 s from now, and whether it is `wanted`.
+pub fn check_item_later(g: &Game<'_>, addr: usize, wanted: u32) {
+    g.after(500, move |g| {
+        if let Some(v) = g.vehicles().into_iter().find(|v| v.address() == addr) {
+            let now = v.item_in_slot(viper::paint::PAINT_SLOT_PRIMARY).ok().flatten();
+            viper::log!(
+                "paint: {addr:#x} after 0.5 s: slot item {now:?}{}",
+                match now {
+                    Some(h) if h == wanted => " (as set)",
+                    _ => " (NOT as set: the game ignored it or replaced it)",
+                }
+            );
+        }
+        Ok(())
+    });
 }
 
 /// Logs the car's paint, variation and update flags 0.5 s from now (flags 0x20 = update still queued).
@@ -151,7 +203,8 @@ pub fn check_later(g: &Game<'_>, addr: usize, wanted: Option<[u8; 3]>) {
                 "paint: {addr:#x} after 0.5 s: paint {p:?}{}, variation {:?}, flags {:?}",
                 match wanted {
                     Some(w) if p == Some(w) => " (as set)",
-                    Some(_) => " (NOT as set: the game wrote it back)",
+                    // Normal: the game takes the colour from the fitted paint item, not the write.
+                    Some(_) => " (the game's own colour for the item)",
                     None => "",
                 },
                 v.paint_variation().ok(),
@@ -162,26 +215,28 @@ pub fn check_later(g: &Game<'_>, addr: usize, wanted: Option<[u8; 3]>) {
     });
 }
 
-/// Steps the car's paint variation (the model's own colour schemes) by `delta`; returns what to report.
+/// Steps the car's colour scheme (the model's own paint variations) by `delta`; returns what to report.
 pub fn step_variation(g: &Game<'_>, v: &Vehicle<'_>, delta: i32) -> String {
     let (now, n) = match v.paint_variation() {
         Ok(x) if x.1 > 0 => x,
-        Ok(_) => return String::from("This car has no factory colours to pick from"),
-        Err(e) => return format!("Factory colour: {e}"),
+        Ok(_) => return String::from("This car has no colour schemes to pick from"),
+        Err(e) => return format!("Colour scheme: {e}"),
     };
     let next = (i32::from(now) + delta).rem_euclid(i32::from(n.min(256))) as u8;
     match v.set_paint_variation(next) {
         Ok(()) => {
-            viper::log!("paint: {:#x} factory colour {now} -> {next} of {n}", v.address());
+            viper::log!("paint: {:#x} colour scheme {now} -> {next} of {n}", v.address());
             check_later(g, v.address(), None);
-            format!("Factory colour {} of {n}", u16::from(next) + 1)
+            format!("Colour scheme {} of {n}", u16::from(next) + 1)
         }
-        Err(e) => format!("Factory colour: {e}"),
+        Err(e) => format!("Colour scheme: {e}"),
     }
 }
 
 pub struct Slot {
     pub label: String,
+    /// Where the slot sorts: the game's slot order (performance, looks, body), 200 for an unknown one.
+    pub order: u8,
     /// `(item hash, readable name)`, named options only.
     pub items: Vec<(u32, String)>,
 }
@@ -201,7 +256,6 @@ pub struct Set {
     pub full_beam: bool,
     pub interior: bool,
     pub hazards: bool,
-    pub neons_off: bool,
     pub alarm: bool,
     /// The Custom red / green / blue rows (sRGB).
     pub rgb: [u8; 3],
@@ -213,11 +267,11 @@ pub struct Session {
     pub name: String,
     pub slots: Vec<Slot>,
     /// Groups whose options have no names (2 or more options; a lone unnamed item once removed a
-    /// car's whole body, so those stay out). Paint is likely one of them: GTA VI has no colour command.
+    /// car's whole body, so those stay out). Shown as Customise > Unnamed parts, options as "Option N".
     pub unnamed: Vec<Slot>,
     pub set: Set,
-    /// The paint (linear) the car had when the Mod shop was opened on it, for "Original paint".
-    pub original_paint: Option<[u8; 3]>,
+    /// The paint item the car had when the Mod shop was opened on it, for "Original paint".
+    pub original_paint: Option<u32>,
 }
 
 #[derive(Default)]
@@ -259,10 +313,14 @@ pub fn open(g: &Game<'_>, v: &Vehicle<'_>, display: String, previous: Option<Ses
             None => groups.push((it.slot, alloc::vec![it.hash])),
         }
     }
-    let mut slots = Vec::new();
-    let mut unnamed = Vec::new();
+    let mut slots: Vec<Slot> = Vec::new();
+    let mut unnamed: Vec<Slot> = Vec::new();
     let mut named_total = 0;
     for (slot, hashes) in &groups {
+        // Paint slots are handled by the Paint page, not as parts.
+        if viper::paint::PAINT_SLOTS.contains(slot) {
+            continue;
+        }
         let named: Vec<(u32, &str)> = hashes.iter().filter_map(|&h| vehicle_mod_name(h).map(|n| (h, n))).collect();
         named_total += named.len();
         viper::log!("customise:   slot {slot:#x}: {} options, {} named{}", hashes.len(), named.len(), if named.is_empty() {
@@ -274,17 +332,28 @@ pub fn open(g: &Game<'_>, v: &Vehicle<'_>, display: String, previous: Option<Ses
         if named.is_empty() || named.len() * 2 < hashes.len() {
             if hashes.len() >= 2 {
                 let items = hashes.iter().enumerate().map(|(i, &h)| (h, format!("Option {}", i + 1))).collect();
-                unnamed.push(Slot { label: String::new(), items });
+                unnamed.push(Slot { label: String::new(), order: 200, items });
             }
             continue;
         }
         let parts: Vec<String> = named.iter().map(|n| mod_part(n.1, internal)).collect();
-        let label = slot_part(&parts).map(|p| slot_name(&p)).unwrap_or_else(|| format!("Parts {}", slots.len() + 1));
+        let (known, order) = slot_label(internal, *slot);
+        let base = if order < 200 {
+            known
+        } else {
+            slot_part(&parts).map(|p| slot_name(&p)).unwrap_or_else(|| format!("Other parts {}", slots.len() + 1))
+        };
+        let mut label = base.clone();
+        let mut n = 2;
+        while slots.iter().any(|s| s.label == label) {
+            label = format!("{base} {n}");
+            n += 1;
+        }
         let mut list: Vec<(u32, String)> = named.iter().map(|&(h, n)| (h, mod_label(n, internal))).collect();
         list.sort_by(|a, b| a.1.cmp(&b.1));
-        slots.push(Slot { label, items: list });
+        slots.push(Slot { label, order, items: list });
     }
-    slots.sort_by(|a, b| a.label.cmp(&b.label));
+    slots.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.label.cmp(&b.label)));
     unnamed.sort_by(|a, b| b.items.len().cmp(&a.items.len()));
     for (i, u) in unnamed.iter_mut().enumerate() {
         u.label = format!("Group {} ({} options)", i + 1, u.items.len());
@@ -299,9 +368,12 @@ pub fn open(g: &Game<'_>, v: &Vehicle<'_>, display: String, previous: Option<Ses
     if let Some(p) = previous.filter(|p| p.vehicle == addr) {
         return Ok(Session { name: display, slots, unnamed, ..p });
     }
-    let original_paint = raw_paint(v);
-    viper::log!("paint: {display}: appearance colour {original_paint:?} (linear)");
-    let set = Set { rgb: original_paint.map_or([0x80, 0x80, 0x80], to_srgb), ..Set::default() };
+    viper::log!("paint: {display}: reading the primary slot item");
+    let original_paint = v.item_in_slot(viper::paint::PAINT_SLOT_PRIMARY).ok().flatten();
+    viper::log!("paint: {display}: primary slot item {original_paint:?}");
+    let rgb = original_paint.and_then(|item| g.paint_colour(item)).unwrap_or([0x80, 0x80, 0x80]);
+    viper::log!("paint: {display}: fitted colour {rgb:?}");
+    let set = Set { rgb, ..Set::default() };
     Ok(Session { vehicle: addr, name: display, slots, unnamed, set, original_paint })
 }
 
@@ -309,17 +381,25 @@ pub fn open(g: &Game<'_>, v: &Vehicle<'_>, display: String, previous: Option<Ses
 pub fn paint_action(g: &Game<'_>, sess: &mut Session, v: &Vehicle<'_>, label: &str) -> Option<String> {
     if label == "Original paint" {
         return Some(match sess.original_paint {
-            Some(o) => repaint(g, v, "original", o),
-            None => String::from("This car's paint couldn't be read"),
+            Some(item) => match put_paint(v, item) {
+                Ok(true) => {
+                    viper::log!("paint: {:#x} original item {item:#x} back on", v.address());
+                    check_item_later(g, v.address(), item);
+                    String::from("Paint: original")
+                }
+                Ok(false) => String::from("Paint: original (already fitted)"),
+                Err(e) => format!("Paint not set: {e}"),
+            },
+            None => String::from("This car has no paint item in its primary slot"),
         });
     }
     if label == "Apply custom colour" {
         let c = sess.set.rgb;
-        return Some(repaint(g, v, "custom", to_linear(c)));
+        return Some(repaint(g, v, "custom", c));
     }
     let &(name, c) = PAINTS.iter().find(|p| p.0 == label)?;
     sess.set.rgb = c;
-    Some(repaint(g, v, name, to_linear(c)))
+    Some(repaint(g, v, name, c))
 }
 
 /// Applies a Left / Right change on a Custom red / green / blue row (Apply custom colour paints it).
@@ -334,6 +414,13 @@ pub fn paint_adjust(sess: &mut Session, label: &str, delta: i32) -> Option<Strin
 
 /// Fits a part.
 pub fn fit(v: &Vehicle<'_>, item: u32, label: &str) -> Result<String> {
+    // The mod shop takes the slot's current item off before fitting the new one.
+    let items = v.custom_items()?;
+    if let Some(slot) = items.iter().find(|c| c.hash == item).map(|c| c.slot) {
+        if let Some(cur) = items.iter().find(|c| c.slot == slot && c.installed && c.hash != item) {
+            v.remove_custom_item(cur.hash)?;
+        }
+    }
     v.add_custom_item(item)?;
     Ok(format!("Fitting {label}"))
 }
@@ -376,10 +463,6 @@ pub fn toggle(g: &Game<'_>, s: &mut Set, label: &str, on: bool) -> Option<String
             call(g, "SET_VEHICLE_INDICATOR_LIGHTS", &format!("b:0 {}", b(on)));
             call(g, "SET_VEHICLE_INDICATOR_LIGHTS", &format!("b:1 {}", b(on)));
         }
-        "Neon lights" => {
-            s.neons_off = !on;
-            call(g, "SUPPRESS_NEONS_ON_VEHICLE", b(!on));
-        }
         "Alarm" => {
             s.alarm = on;
             call(g, "SET_VEHICLE_ALARM", b(on));
@@ -403,7 +486,8 @@ pub fn adjust(g: &Game<'_>, s: &mut Set, label: &str, delta: i32) -> Option<Stri
         }
         "Mud" => {
             s.mud = step(s.mud, delta, LEVELS.len());
-            call(g, "_SET_VEHICLE_MUD_LEVEL", &format!("f:{}", LEVELS[s.mud].1));
+            // 1.0.2.1's name for it (GTA V's `_SET_VEHICLE_MUD_LEVEL` is not in this build).
+            call(g, "_SET_MUD_LEVEL_FOR_VEHICLE", &format!("f:{}", LEVELS[s.mud].1));
             format!("Mud: {}", LEVELS[s.mud].0)
         }
         "Wet" => {
@@ -430,16 +514,21 @@ pub fn adjust(g: &Game<'_>, s: &mut Set, label: &str, delta: i32) -> Option<Stri
     })
 }
 
+/// Cleans the vehicle you're in: no dirt, mud or decals.
+pub fn wash(g: &Game<'_>) {
+    call(g, "SET_VEHICLE_DIRT_LEVEL", "f:0");
+    call(g, "_SET_MUD_LEVEL_FOR_VEHICLE", "f:0");
+    call(g, "WASH_DECALS_FROM_VEHICLE", "f:1");
+    call(g, "REMOVE_DECALS_FROM_VEHICLE", "");
+}
+
 /// Runs an action row by its label; returns what to report.
 pub fn action(g: &Game<'_>, s: &mut Set, label: &str) -> Option<String> {
     Some(match label {
         "Wash" => {
             s.dirt = 0;
             s.mud = 0;
-            call(g, "SET_VEHICLE_DIRT_LEVEL", "f:0");
-            call(g, "_SET_VEHICLE_MUD_LEVEL", "f:0");
-            call(g, "WASH_DECALS_FROM_VEHICLE", "f:1");
-            call(g, "REMOVE_DECALS_FROM_VEHICLE", "");
+            wash(g);
             String::from("Washed")
         }
         "Open all doors" => {
@@ -458,4 +547,44 @@ pub fn action(g: &Game<'_>, s: &mut Set, label: &str) -> Option<String> {
         }
         _ => return None,
     })
+}
+
+/// Applies every non-default Customise setting from `s` onto the vehicle the player is seated in
+/// (SHVI's `call ... veh ...` commands target the driven vehicle).
+pub fn apply_extras(g: &Game<'_>, s: &Set) {
+    if s.mud > 0 && s.mud < LEVELS.len() {
+        call(g, "_SET_MUD_LEVEL_FOR_VEHICLE", &format!("f:{}", LEVELS[s.mud].1));
+    }
+    if s.wet > 0 && s.wet < LEVELS.len() {
+        call(g, "_SET_VEHICLE_WET_LEVEL", &format!("f:{}", LEVELS[s.wet].1));
+    }
+    if s.power > 0 && s.power < POWER.len() {
+        call(g, "SET_VEHICLE_CHEAT_POWER_INCREASE", &format!("f:{}", POWER[s.power].1));
+    }
+    if s.speed > 0 && s.speed < SPEED.len() {
+        call(g, "MODIFY_VEHICLE_TOP_SPEED", &format!("f:{}", SPEED[s.speed].1));
+    }
+    if s.lights > 0 && s.lights < LIGHTS.len() {
+        call(g, "SET_VEHICLE_LIGHTS", &format!("i:{}", LIGHTS[s.lights].1));
+    }
+    if s.strong {
+        call(g, "SET_VEHICLE_STRONG", "b:1");
+        call(g, "SET_VEHICLE_HAS_STRONG_AXLES", "b:1");
+    }
+    if s.no_damage {
+        call(g, "SET_VEHICLE_CAN_BE_VISIBLY_DAMAGED", "b:0");
+    }
+    if s.tough_lights {
+        call(g, "SET_VEHICLE_HAS_UNBREAKABLE_LIGHTS", "b:1");
+    }
+    if s.full_beam {
+        call(g, "SET_VEHICLE_FULLBEAM", "b:1");
+    }
+    if s.interior {
+        call(g, "SET_VEHICLE_INTERIORLIGHT", "b:1");
+    }
+    if s.hazards {
+        call(g, "SET_VEHICLE_INDICATOR_LIGHTS", "b:0 b:1");
+        call(g, "SET_VEHICLE_INDICATOR_LIGHTS", "b:1 b:1");
+    }
 }

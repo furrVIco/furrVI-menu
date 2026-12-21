@@ -36,6 +36,7 @@ pub mod math;
 pub mod script;
 pub mod sys;
 pub mod ui;
+pub mod win32;
 pub mod legacy_ui;
 
 pub use viper_layout as layout;

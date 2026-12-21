@@ -37,6 +37,18 @@ pub struct VehicleCustomItem {
     pub installed: bool,
 }
 
+/// One customisation item currently fitted to a vehicle, with its slot name hash (`0` when the
+/// item definition has no slot definition). Unlike [`VehicleCustomItem`], this covers **all**
+/// fitted items regardless of whether the allowed list marks them `usable == 1` — including
+/// liveries, paint items, body kits, and spec/police parts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InstalledItem {
+    /// The slot's name hash (the same hash passed to [`Vehicle::item_in_slot`]), or `0` if unnamed.
+    pub slot: u32,
+    /// The fitted item's hash.
+    pub hash: u32,
+}
+
 /// A wheel / tyre position on a vehicle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Wheel {
@@ -185,6 +197,18 @@ impl Vehicle<'_> {
             .collect())
     }
 
+    /// Every customisation item currently fitted to this vehicle (applied + queued adds, minus
+    /// queued removes), with its slot name hash (`0` when unnamed). Includes liveries, paint items,
+    /// body kits, and spec/police parts even when excluded from [`Self::custom_items`].
+    pub fn installed_items(&self) -> Result<Vec<InstalledItem>> {
+        let v = self.live()?;
+        // SAFETY: `live` checked the vehicle.
+        Ok(unsafe { engine::vehicle_installed_items_with_slots(v) }
+            .into_iter()
+            .map(|(slot, hash)| InstalledItem { slot, hash })
+            .collect())
+    }
+
     /// Whether the vehicle currently has the customisation item `hash` installed.
     pub fn has_custom_item(&self, hash: u32) -> Result<bool> {
         let v = self.live()?;
@@ -192,8 +216,9 @@ impl Vehicle<'_> {
         Ok(unsafe { engine::vehicle_installed_custom_items(v) }.contains(&hash))
     }
 
-    /// Installs an allowed customisation item by hash. Returns [`Error::NotFound`] if the vehicle
-    /// has no appearance component. Items not in [`Self::custom_items`] are ignored by the game.
+    /// Fits an allowed customisation item by hash, as the mod shop does. Returns [`Error::NotFound`]
+    /// if the vehicle has no appearance component. Items not in [`Self::custom_items`] are ignored by
+    /// the game. The game applies the fit on the component's next update.
     pub fn add_custom_item(&self, hash: u32) -> Result<()> {
         let v = self.live()?;
         // SAFETY: `live` checked the vehicle. The game handler dereferences the appearance
@@ -202,8 +227,8 @@ impl Vehicle<'_> {
             return Err(Error::NotFound);
         }
         let mut a = Args::new();
-        a.handle(self.entity().handle()?).u32(hash);
-        // SAFETY: (Handle, u32).
+        a.handle(self.entity().handle()?).u32(hash).bool(false);
+        // SAFETY: (Handle, u32, bool), four slots.
         unsafe { raw::call(&g::ADD_VEHICLE_CUSTOM_ITEM, &a, 0) };
         Ok(())
     }
@@ -230,14 +255,15 @@ impl Vehicle<'_> {
         Ok(unsafe { engine::vehicle_items_in_named_slot(v, slot_name_hash) })
     }
 
-    /// The item fitted in the slot named `slot_name_hash` (e.g. `joaat("tracker")`), if any.
+    /// The item fitted in the slot named `slot_name_hash` (e.g. `joaat("tracker")`), if any. The game
+    /// returns the slot hash itself when it cannot answer (Kerosene's VISE research): that is `None`.
     pub fn item_in_slot(&self, slot_name_hash: u32) -> Result<Option<u32>> {
         self.live()?;
         let mut a = Args::new();
         a.handle(self.entity().handle()?).u32(slot_name_hash);
         // SAFETY: (Handle, u32) -> int.
         let h = unsafe { raw::call(&g::GET_VEHICLE_ITEM_IN_SLOT, &a, 1) }.u32();
-        Ok((h != 0).then_some(h))
+        Ok((h != 0 && h != slot_name_hash).then_some(h))
     }
 
     /// Whether the tyre at `wheel` is burst (`on_rim = true` checks if it is completely on the

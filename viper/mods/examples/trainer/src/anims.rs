@@ -43,6 +43,21 @@ macro_rules! scenario {
     };
 }
 
+/// The first PORTED clips are the Marketplace's Fortnite Emotes Pack (written into anim.rpf by the launcher; without
+/// it those rows would play the host clips), listed only while the pack is installed (2026-12-07).
+pub const PORTED: usize = 6;
+static SHOW_PORTED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Whether the Animations page lists the ported emotes (set when the page opens).
+pub fn show_ported(on: bool) {
+    SHOW_PORTED.store(on, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// The CLIPS index of the page's first row.
+pub fn first() -> usize {
+    if SHOW_PORTED.load(core::sync::atomic::Ordering::Relaxed) { 0 } else { PORTED }
+}
+
 pub const CLIPS: &[Clip] = &[
     // The one ported emote (user, 2026-11-29): Fortnite "Take the L" (victorch4@multiskill@fortnite_anim /
     // take_the_l, a 0.83 s loop), retargeted onto Jason's rig and written into the three layers of Jason's

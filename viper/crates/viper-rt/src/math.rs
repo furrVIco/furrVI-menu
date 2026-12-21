@@ -122,6 +122,19 @@ pub fn look_rotation(from: Vec3, to: Vec3) -> Rotation {
     Rotation { pitch: libm::atan2f(d.z, flat), roll: 0.0, yaw }
 }
 
+/// Rows right, forward, up of a rotation (yaw, then pitch, then roll).
+pub fn basis_of(r: Rotation) -> [Vec3; 3] {
+    let (sp, cp) = (libm::sinf(r.pitch), libm::cosf(r.pitch));
+    let (sy, cy) = (libm::sinf(r.yaw), libm::cosf(r.yaw));
+    let (sr, cr) = (libm::sinf(r.roll), libm::cosf(r.roll));
+    let fwd = Vec3::new(-sy * cp, cy * cp, sp);
+    let right0 = Vec3::new(cy, sy, 0.0);
+    let up0 = Vec3::new(sy * sp, -cy * sp, cp);
+    let right = right0 * cr - up0 * sr;
+    let up = right0 * sr + up0 * cr;
+    [right, fwd, up]
+}
+
 /// The unit vector a rotation looks along (its roll doesn't change it).
 pub fn look_direction(r: Rotation) -> Vec3 {
     let c = libm::cosf(r.pitch);

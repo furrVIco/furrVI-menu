@@ -510,7 +510,7 @@ fn cast_switch(g: &Game<'_>, st: &Shared, index: usize, replace: bool) {
         return take_over(g, st, &ped, name);
     }
     let st2 = st.clone();
-    spawn_then(g, st, key, name, index, None, Box::new(move |g, ped| {
+    spawn_then(g, st, key, name, index, MIN_DRESSED, None, Box::new(move |g, ped| {
         let a = ped.address();
         take_over(g, &st2, ped, name);
         if replace && g.player().is_ok_and(|p| p.address() == a) && st2.borrow().original != Some(old) {
@@ -519,6 +519,25 @@ fn cast_switch(g: &Game<'_>, st: &Shared, index: usize, replace: bool) {
             viper::log!("character: the old {name} (ped {old:#x}) is parked and won't be used again");
         }
     }));
+}
+
+/// VicePeds setups use one skinned drawable, so unlike the stock cast one
+/// confirmed item is enough. Never change the ped before that item exists.
+pub fn switch_to_custom_body(g: &Game<'_>, st: &Shared, key: u64) -> bool {
+    if is_loading(st) { return false; }
+    let Ok(me) = g.player() else { return false; };
+    let target = Model::from_hash(key);
+    if me.model().is_ok_and(|m| m == target) && worn(g, &me) > 0 { return true; }
+    cancel_pending(g, st);
+    if let Some(ped) = find_existing(g, st, target, me.address()).filter(|p| worn(g, p) > 0) {
+        take_over(g, st, &ped, "Custom Body");
+        return true;
+    }
+    let state = st.clone();
+    spawn_then(g, st, key, "Custom Body", usize::MAX - 1, 1, None, Box::new(move |g, ped| {
+        take_over(g, &state, ped, "Custom Body");
+    }));
+    true
 }
 
 /// Makes a new ped of model `key` (SHVI `spawn.ped_key`, the game's own script ped creation, which gives
@@ -530,6 +549,7 @@ fn spawn_then(
     key: u64,
     name: &'static str,
     tag: usize,
+    minimum_items: usize,
     needs: Option<u32>,
     then: Box<dyn FnOnce(&Game<'_>, &Ped<'_>)>,
 ) {
@@ -602,7 +622,7 @@ fn spawn_then(
             return Ok(Flow::Stop);
         };
         let n = worn(g, &ped);
-        if n < MIN_DRESSED || needs.is_some_and(|h| !ped.is_wearing(h).unwrap_or(false)) {
+        if n < minimum_items || needs.is_some_and(|h| !ped.is_wearing(h).unwrap_or(false)) {
             return Ok(Flow::Continue);
         }
         viper::log!("character: {name} is dressed ({n} items)");
@@ -676,7 +696,7 @@ pub fn strip_with_standin(g: &Game<'_>, st: &Shared, strip: Rc<dyn Fn(&Game<'_>)
             viper::log!("character: Remove clothing: making a stand-in {name} for ped {addr:#x}");
             let st2 = st.clone();
             let needs = (key == MANDY).then_some(MANDY_HEAD);
-            spawn_then(g, st, key, name, STANDIN_TAG, needs, Box::new(move |g, q| {
+            spawn_then(g, st, key, name, STANDIN_TAG, MIN_DRESSED, needs, Box::new(move |g, q| {
                 if !g.player().is_ok_and(|p| p.address() == addr) {
                     viper::log!("character: the player changed while the stand-in loaded; not switching");
                     return;

@@ -88,6 +88,13 @@ impl Game<'_> {
     /// Asks the player for a line of text (at most 40 characters), shown as a menu page titled
     /// `title` with `initial` typed in. `done` gets the text (`None` if cancelled) on a later call.
     /// Fails with [`Error::Busy`] while another prompt of this mod is waiting or open.
+    /// Opens the mod's menu as its key would (its handler's `open` gives the page), on the next tick;
+    /// nothing if it is already open. For a hotkey that opens a menu of its own (the handler's `open`
+    /// can check what asked).
+    pub fn open_menu(&self) {
+        self.state.borrow_mut().menu_open_request = true;
+    }
+
     pub fn ask_text<F>(&self, title: &str, initial: &str, done: F) -> Result<()>
     where
         F: FnOnce(&Game<'_>, Option<String>) -> Result<()> + 'static,

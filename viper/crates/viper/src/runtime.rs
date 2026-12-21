@@ -129,6 +129,7 @@ struct Runtime {
     on_start: Vec<crate::registry::StartFn>,
     menu: Option<MenuRuntime>,
     images: ImageRuntime,
+    overlay: OverlayRuntime,
 }
 
 enum Phase {
@@ -414,6 +415,7 @@ fn init(register: fn(&mut Mod), name: &str, version: &str) -> Phase {
         on_start,
         menu: menu.map(|(index, handler)| MenuRuntime::new(index, handler)),
         images: ImageRuntime::default(),
+        overlay: OverlayRuntime::default(),
     }))
 }
 
@@ -442,6 +444,8 @@ impl Runtime {
                 let shift = table.is_down(Key::Shift);
                 mr.queued.extend(mr.presses.poll(&table, now).into_iter().map(|k| (k, shift)));
                 fired.retain(|&i| i == mr.index);
+                // and the pad, on every pass too
+                poll_pad_nav(&mut mr.pad, now);
             }
         }
         let thread = sys::thread_id();
@@ -495,10 +499,17 @@ impl Runtime {
             }
         }
         self.start_prompt(now);
+        if core::mem::take(&mut self.state.borrow_mut().menu_open_request) && self.menu.as_ref().is_some_and(|mr| !mr.menu.is_open()) {
+            self.toggle_menu(now);
+        }
         self.drive_menu(now);
         let spec = crate::textures::image_spec(&self.state.borrow());
         let vote = self.state.borrow().vote_panel.clone();
         self.images.render(spec, vote);
+        let overlay = self.state.borrow().overlay.clone();
+        if let Some((movie, spec)) = overlay {
+            self.overlay.render(movie, spec);
+        }
         let report = self.state.borrow_mut().profiler.due(now);
         if report {
             Game::new(&self.state, now).log_profile();
@@ -654,13 +665,18 @@ impl Runtime {
             if mr.menulock {
                 set_menu_lock(false, &mut mr.menulock);
             }
+            if mr.pad.primed {
+                // just closed: larp gives the pad back to the game
+                crate::pad::larp_menu(false);
+            }
             mr.pad = PadNav::default();
             mr.render();
             return;
         }
 
         let game = Game::new(&self.state, now);
-        let pad_inputs = poll_pad_nav(&game, &mut mr.pad);
+        poll_pad_nav(&mut mr.pad, now);
+        let pad_inputs = core::mem::take(&mut mr.pad.queue);
         {
             let MenuRuntime { handler, menu, .. } = mr;
             handler.tick(&game, menu);
@@ -893,6 +909,63 @@ impl ImageRuntime {
     }
 }
 
+/// A mod's own overlay movie ([`Game::set_overlay`]): its own instance through `legacy_ui`, the
+/// path the menu and the vote panel use, created the first time a mod sets one.
+#[derive(Default)]
+struct OverlayRuntime {
+    movie: Option<legacy_ui::Movie>,
+    failed: bool,
+    /// The spec the movie took last.
+    shown: Option<String>,
+}
+
+impl OverlayRuntime {
+    fn render(&mut self, bytes: &'static [u8], spec: String) {
+        if self.failed || self.shown.as_ref() == Some(&spec) {
+            return;
+        }
+        if self.movie.is_none() {
+            let (slot, _) = link::slot();
+            let name = alloc::format!("viper_overlay_{slot}");
+            // SAFETY: on the home thread, inside the hook. A scene id apart from the menu's and the images'.
+            match unsafe { legacy_ui::Movie::create_padded(bytes, &name, slot.wrapping_add(0x200), 0.0) } {
+                Ok(m) => {
+                    crate::log!("overlay: movie loaded ({name})");
+                    self.movie = Some(m);
+                }
+                Err(e) => {
+                    crate::log!("overlay: can't be shown: {e}");
+                    self.failed = true;
+                    return;
+                }
+            }
+        }
+        let Some(movie) = &mut self.movie else { return };
+        if !movie.on_screen() {
+            if !movie.ready() {
+                return;
+            }
+            if let Err(e) = movie.show() {
+                crate::log!("overlay: can't be shown: {e}");
+                self.failed = true;
+                return;
+            }
+            crate::log!("overlay: movie on screen");
+        }
+        match movie.invoke("root.viper_overlay", &[legacy_ui::Arg::Str(&spec)]) {
+            None => {}
+            Some(ok) => {
+                if !ok {
+                    crate::log!("overlay: the movie didn't take the update");
+                } else if self.shown.as_ref().map_or(true, |s| s.is_empty()) != spec.is_empty() {
+                    crate::log!("overlay: {}", if spec.is_empty() { "cleared" } else { "showing" });
+                }
+                self.shown = Some(spec);
+            }
+        }
+    }
+}
+
 /// A mod's menu while the game runs.
 struct MenuRuntime {
     /// The index of the action that opens and closes it.
@@ -927,7 +1000,23 @@ struct PadNav {
     /// The last accepted menu inputs: input, source, when, and whether a copy from the other source
     /// has already been matched to it.
     recent: Vec<(Input, Source, u64, bool)>,
+    /// Presses seen since the menu last took them: the pad is sampled on every input pass (any thread),
+    /// not only when the menu draws, so a quick tap between two draws isn't lost (2026-12-11, DS4).
+    queue: Vec<Input>,
+    /// The first sample after opening only notes what is held (the press that opened it doesn't act).
+    primed: bool,
+    /// D-pad hold: when each of up, down, left, right went down, and when it next repeats.
+    since: [u64; 4],
+    next: [u64; 4],
+    /// When the pad was last read.
+    read_at: u64,
 }
+
+/// Holding the D-pad: the first repeat after this long, then one every `PAD_REPEAT_MS`.
+const PAD_REPEAT_DELAY_MS: u64 = 380;
+const PAD_REPEAT_MS: u64 = 85;
+/// The pad is read at most this often (each read touches two small files and the pad drivers).
+const PAD_READ_MS: u64 = 4;
 
 /// Where a menu input came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -975,36 +1064,51 @@ impl MenuHandler for NoMenu {
     }
 }
 
-/// D-pad up/down, Cross/A select, Circle/B back. No stick.
-/// Source of truth: SHVI samples the game pad every frame into `menupad.bin` (DualSense-safe),
-/// with XInput as a backup for Xbox pads.
-fn poll_pad_nav(_g: &Game<'_>, pad: &mut PadNav) -> Vec<Input> {
+/// D-pad up/down/left/right (held: repeats), Cross/A select, Circle/B back. No stick.
+/// Sources: SHVI samples the game pad every frame into `menupad_shvi.bin`, XInput for Xbox pads, winmm for
+/// DS4 / DualSense (by vendor id). Presses queue in `pad.queue` until the menu takes them.
+fn poll_pad_nav(pad: &mut PadNav, now: u64) {
+    if pad.primed && now.saturating_sub(pad.read_at) < PAD_READ_MS {
+        return;
+    }
+    pad.read_at = now;
+    // the menu is open: larp holds the pad back from the game (heartbeat on every read)
+    crate::pad::larp_menu(true);
     let b = crate::pad::read();
-    let mut out = Vec::new();
-    let edge = |held: bool, was: &mut bool| -> bool {
-        let fire = held && !*was;
-        *was = held;
-        fire
-    };
-    if edge(b.up, &mut pad.up) {
-        out.push(Input::Up);
+    if !pad.primed {
+        pad.primed = true;
+        (pad.up, pad.down, pad.left, pad.right, pad.accept, pad.cancel) = (b.up, b.down, b.left, b.right, b.accept, b.cancel);
+        // a held D-pad direction only repeats after the full delay
+        pad.since = [now; 4];
+        pad.next = [now + PAD_REPEAT_DELAY_MS; 4];
+        return;
     }
-    if edge(b.down, &mut pad.down) {
-        out.push(Input::Down);
+    let dirs = [(b.up, Input::Up), (b.down, Input::Down), (b.left, Input::Left), (b.right, Input::Right)];
+    let was = [&mut pad.up, &mut pad.down, &mut pad.left, &mut pad.right];
+    for (k, ((held, input), w)) in dirs.into_iter().zip(was).enumerate() {
+        if held && !*w {
+            pad.queue.push(input);
+            pad.since[k] = now;
+            pad.next[k] = now + PAD_REPEAT_DELAY_MS;
+        } else if held && now >= pad.next[k] {
+            pad.queue.push(input);
+            pad.next[k] = now + PAD_REPEAT_MS;
+        }
+        *w = held;
     }
-    if edge(b.left, &mut pad.left) {
-        out.push(Input::Left);
+    if b.accept && !pad.accept {
+        pad.queue.push(Input::Select);
     }
-    if edge(b.right, &mut pad.right) {
-        out.push(Input::Right);
+    pad.accept = b.accept;
+    if b.cancel && !pad.cancel {
+        pad.queue.push(Input::Back);
     }
-    if edge(b.accept, &mut pad.accept) {
-        out.push(Input::Select);
+    pad.cancel = b.cancel;
+    // never more than a short burst waiting (a stalled draw shouldn't replay a long hold)
+    if pad.queue.len() > 8 {
+        let cut = pad.queue.len() - 8;
+        pad.queue.drain(..cut);
     }
-    if edge(b.cancel, &mut pad.cancel) {
-        out.push(Input::Back);
-    }
-    out
 }
 
 impl MenuRuntime {

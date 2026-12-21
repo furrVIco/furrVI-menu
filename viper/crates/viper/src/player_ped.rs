@@ -42,6 +42,12 @@ impl Game<'_> {
         Ped::from_ptr(address)
     }
 
+    /// The vehicle at a game address ([`Entity::address`](crate::Entity::address), or a script
+    /// hook's entity pointer), if it is still a live vehicle.
+    pub fn vehicle_at(&self, address: usize) -> Option<crate::Vehicle<'_>> {
+        crate::Vehicle::from_ptr(address)
+    }
+
     fn check_model_switch_safe(&self) -> Result<()> {
         let me = self.player()?;
         if me.vehicle()?.is_some() { return Err(Error::Refused("get out of the vehicle first")); }

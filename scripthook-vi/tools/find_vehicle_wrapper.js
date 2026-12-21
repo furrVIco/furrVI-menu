@@ -39,7 +39,7 @@ function parseArgs() {
   const candidates = [
     // tools/ is under scripthook-vi/; package lives next to that tree under GTA/
     path.resolve(__dirname, '../../xcl-dev/retail-runs/package-1.0.2.1/shvi/native_census.tsv'),
-    process.env.SHVI_NATIVE_CENSUS || 'shvi/native_census.tsv',
+    'C:/gta/xcl-dev/retail-runs/package-1.0.2.1/shvi/native_census.tsv',
     path.resolve(process.cwd(), 'native_census.tsv'),
   ];
   for (const c of candidates) if (fs.existsSync(c)) return c;

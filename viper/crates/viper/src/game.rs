@@ -29,6 +29,8 @@ const INVINCIBLE_CHECK_MS: u64 = 1000;
 const NO_DAMAGE: [f32; damage::TYPES] = [0.0; damage::TYPES];
 /// How long we wait for vehicle physics / drawable / cheat spawn, then place-on-ground + seat.
 const VEHICLE_SETTLE_MS: u64 = 6000;
+/// How long a car must stay on the ground before seating or releasing it.
+const VEHICLE_HOLD_MS: u64 = 750;
 /// How far ahead of the ped a settling car is kept (metres).
 const VEHICLE_SETTLE_AHEAD_M: f32 = 3.0;
 /// How far we look for the game's cheat-spawned car.
@@ -46,9 +48,15 @@ pub(crate) struct State {
     teleport: Option<Teleport>,
     /// Car waiting for physics so place-on-ground and seat can succeed.
     vehicle_settle: Option<VehicleSettle>,
+    /// The cars of a model alive just before [`Game::spawn_vehicle_cheat`] fired, `(model, [(car, slot)])`:
+    /// taken before the cheat so its new car can never be among them.
+    cheat_known: Option<(u64, Vec<(usize, u32)>)>,
+    last_cheat_vehicle: Option<(usize, u32)>,
     pub(crate) scheduler: crate::schedule::Scheduler,
     /// The command handlers found in the running game, `(hash, rva)` by hash; built on first use.
     pub(crate) command_index: Option<Vec<(u64, u32)>>,
+    /// The paint catalogue, read once on first use (see [`crate::paint`]).
+    pub(crate) paint_items: Option<Vec<crate::paint::PaintItem>>,
     /// This mod's metadata.
     pub(crate) info: crate::registry::ModInfo,
     pub(crate) models: crate::streaming::Models,
@@ -68,10 +76,14 @@ pub(crate) struct State {
     pub(crate) images: Vec<(u32, alloc::string::String, crate::textures::ImageRect)>,
     /// The vote panel's content ([`Game::set_vote_panel`]); empty when hidden.
     pub(crate) vote_panel: alloc::string::String,
+    /// A mod's own overlay movie and what it shows ([`Game::set_overlay`]); `None` until a mod sets one.
+    pub(crate) overlay: Option<(&'static [u8], alloc::string::String)>,
     /// A text prompt asked for ([`Game::ask_text`]), and whether one is on screen.
     pub(crate) prompt_request: Option<crate::prompt::Request>,
     pub(crate) prompt_open: bool,
     pub(crate) prompt_cancel: bool,
+    /// The mod asked for its menu to open ([`Game::open_menu`]).
+    pub(crate) menu_open_request: bool,
 }
 
 /// A point blip kept on an entity: moved to it on every hook call.
@@ -100,6 +112,8 @@ struct Teleport {
     /// The height the player waits at.
     high: f32,
     since: u64,
+    /// The vehicle (pointer, pool slot) moved with the player, when they teleported in one.
+    veh: Option<(usize, u32)>,
 }
 
 /// Waiting to place + seat after spawn.
@@ -111,7 +125,7 @@ enum VehicleSettle {
         ped: usize,
         ped_slot: u32,
         since: u64,
-        placed: bool,
+        held: Option<(u64, Vec3)>,
     },
     /// Game's vehicle cheat was fired — wait for its car to appear (visible), then seat.
     AwaitCheat {
@@ -120,7 +134,12 @@ enum VehicleSettle {
         ped_slot: u32,
         since: u64,
         veh: Option<(usize, u32)>,
-        placed: bool,
+        /// The cars of `model` alive when the cheat was fired, with their pool slot (index and
+        /// generation): the cheat's car is one that wasn't there yet (an older car of the same model
+        /// must not be claimed instead; a new car in a freed slot has another generation).
+        known: Vec<(usize, u32)>,
+        /// When and where placement succeeded; checked on later frames before seating.
+        held: Option<(u64, Vec3)>,
         /// Seat the player once it's ready; `false` leaves it on the ground beside them.
         seat: bool,
     },
@@ -322,13 +341,32 @@ impl State {
             self.teleport = None;
             return;
         }
+        let veh = t.veh.filter(|&(v, slot)| Pool::Vehicles.slot_of(v) == Some(slot)).map(|(v, _)| v);
         let probe = Vec3::new(t.x, t.y, t.high + 50.0);
         // Ask for the collision under the destination while waiting for it.
         engine::request_collision_at(Vec3::new(t.x, t.y, t.high));
+        if let Some(veh) = veh {
+            // Hold the car still up there while the ground loads, so it doesn't fall through.
+            // SAFETY: the pool slot check above proved the vehicle is live.
+            unsafe {
+                engine::set_entity_position(veh, Vec3::new(t.x, t.y, t.high), true);
+                let _ = engine::set_velocity(veh, Vec3::ZERO);
+            }
+        }
         if let Some(z) = engine::ground_z(probe) {
-            // SAFETY: the slot check above proved the ped is live.
-            unsafe { engine::set_ped_position(t.ped, Vec3::new(t.x, t.y, z + 1.0), true) };
-            crate::log!("teleport: on the ground at ({:.1}, {:.1}, {:.1})", t.x, t.y, z + 1.0);
+            if let Some(veh) = veh {
+                // SAFETY: as above.
+                unsafe {
+                    engine::set_entity_position(veh, Vec3::new(t.x, t.y, z + 0.65), true);
+                    let _ = engine::set_velocity(veh, Vec3::ZERO);
+                    let _ = engine::flip_upright(veh);
+                }
+                crate::log!("teleport: vehicle on the ground at ({:.1}, {:.1}, {:.1})", t.x, t.y, z + 0.65);
+            } else {
+                // SAFETY: the slot check above proved the ped is live.
+                unsafe { engine::set_ped_position(t.ped, Vec3::new(t.x, t.y, z + 1.0), true) };
+                crate::log!("teleport: on the ground at ({:.1}, {:.1}, {:.1})", t.x, t.y, z + 1.0);
+            }
             self.teleport = None;
         } else if now.saturating_sub(t.since) > TELEPORT_WAIT_MS {
             crate::log!("teleport: the ground didn't load in time; staying at height {:.1}", t.high);
@@ -352,46 +390,55 @@ impl State {
             Some(v) => v,
             None => return,
         };
-        // SAFETY: ped + vehicle slots validated in resolve.
+        let (held, seat, cheat) = match self.vehicle_settle.as_ref().unwrap() {
+            VehicleSettle::Created { held, .. } => (*held, true, false),
+            VehicleSettle::AwaitCheat { held, seat, .. } => (*held, *seat, true),
+        };
+        if now.saturating_sub(since) > VEHICLE_SETTLE_MS {
+            crate::log!("spawn settle: timed out before stable placement; left car unseated");
+            self.vehicle_settle = None;
+            return;
+        }
+        // SAFETY: both pool slots were checked above.
         unsafe {
-            let feet = engine::position(ped);
-            let h = engine::heading(ped);
-            let at = feet + math::forward(h) * VEHICLE_SETTLE_AHEAD_M;
-            engine::set_entity_world_position(veh, at);
             let phys = engine::vehicle_has_physics(veh);
             let draw = engine::vehicle_has_drawable(veh);
-            if !phys || !draw {
-                if now.saturating_sub(since) > VEHICLE_SETTLE_MS {
-                    crate::log!("spawn settle: timed out phys={phys} drawable={draw}; left car at ped");
-                    self.vehicle_settle = None;
-                }
-                return;
-            }
-            let placed_now = engine::flip_upright(veh);
-            if placed_now {
-                let p = engine::position(veh);
-                crate::log!("spawn settle: on ground at ({:.1}, {:.1}, {:.1})", p.x, p.y, p.z);
-            }
-            let seat = !matches!(self.vehicle_settle, Some(VehicleSettle::AwaitCheat { seat: false, .. }));
-            if !seat {
-                crate::log!("spawn settle: placed (not seated, as asked)");
-                self.vehicle_settle = None;
-                return;
-            }
-            if engine::seat_ped(ped, veh, SEAT_DRIVER) {
-                crate::log!("spawn settle: seated (visible)");
-                self.vehicle_settle = None;
-                return;
-            }
-            if now.saturating_sub(since) > VEHICLE_SETTLE_MS {
-                crate::log!("spawn settle: ready but seat refused; car left on ground");
-                self.vehicle_settle = None;
-            } else if let Some(s) = &mut self.vehicle_settle {
-                match s {
-                    VehicleSettle::Created { placed, .. } | VehicleSettle::AwaitCheat { placed, .. } => {
-                        *placed = placed_now || *placed;
+            if !phys || !draw { return; }
+            let p = engine::position(veh);
+            if let Some((t, anchor)) = held {
+                let surface = engine::ground_z(Vec3::new(anchor.x, anchor.y, anchor.z + 2.0))
+                    .or_else(|| engine::terrain_height(anchor.x, anchor.y));
+                let stable = surface.is_some_and(|z| p.z >= z - 0.2 && p.z <= z + 2.0)
+                    && (p - anchor).length() <= 2.0;
+                if stable {
+                    if now.saturating_sub(t) < VEHICLE_HOLD_MS { return; }
+                    if !seat || engine::seat_ped_placed(ped, veh, SEAT_DRIVER) {
+                        if cheat { self.last_cheat_vehicle = Pool::Vehicles.slot_of(veh).map(|slot| (veh, slot)); }
+                        crate::log!("spawn settle: stable for {} ms, seated={seat} at ({:.1}, {:.1}, {:.1})", now.saturating_sub(t), p.x, p.y, p.z);
+                        self.vehicle_settle = None;
                     }
+                    return;
                 }
+                crate::log!("spawn settle: car drifted from ground to ({:.1}, {:.1}, {:.1}); retrying", p.x, p.y, p.z);
+                match self.vehicle_settle.as_mut().unwrap() {
+                    VehicleSettle::Created { held, .. } | VehicleSettle::AwaitCheat { held, .. } => *held = None,
+                }
+            }
+            let feet = engine::position(ped);
+            let at = feet + math::forward(engine::heading(ped)) * VEHICLE_SETTLE_AHEAD_M;
+            let ground = engine::ground_z(Vec3::new(at.x, at.y, feet.z + 2.0))
+                .or_else(|| engine::terrain_height(at.x, at.y));
+            let Some(z) = ground else { return };
+            let target = Vec3::new(at.x, at.y, z + 0.65);
+            if !engine::set_entity_position(veh, target, true) { return; }
+            let _ = engine::set_velocity(veh, Vec3::ZERO);
+            let _ = engine::flip_upright(veh);
+            let p = engine::position(veh);
+            if p.z >= z - 0.2 && p.z <= z + 2.0 && (p - target).length() <= 2.0 {
+                match self.vehicle_settle.as_mut().unwrap() {
+                    VehicleSettle::Created { held, .. } | VehicleSettle::AwaitCheat { held, .. } => *held = Some((now, p)),
+                }
+                crate::log!("spawn settle: verifying ground at ({:.1}, {:.1}, {:.1}), surface {z:.2}", p.x, p.y, p.z);
             }
         }
     }
@@ -407,15 +454,18 @@ impl State {
                 }
                 Some(*veh)
             }
-            Some(VehicleSettle::AwaitCheat { model, veh, since, .. }) => {
+            Some(VehicleSettle::AwaitCheat { model, veh, since, known, held, .. }) => {
                 if let Some((v, slot)) = *veh {
                     if Pool::Vehicles.slot_of(v) == Some(slot) {
                         return Some(v);
                     }
+                    // The claimed car is gone (the game deleted it): never claim that object again.
+                    known.push((v, slot));
                     *veh = None;
+                    *held = None;
                 }
                 // SAFETY: caller verified the ped is live.
-                let found = unsafe { find_cheat_vehicle(ped, *model) };
+                let found = unsafe { find_cheat_vehicle(ped, *model, known) };
                 match found {
                     Some(v) => {
                         let slot = Pool::Vehicles.slot_of(v)?;
@@ -677,17 +727,23 @@ impl<'r> Game<'r> {
     /// returned from an action, that makes VIper retry the action until the model is in or
     /// `viper.model_wait_ms` has passed.
     pub fn spawn_vehicle(&self, model: Model, at: Vec3, heading: f32) -> Result<Vehicle<'_>> {
-        self.spawn_vehicle_with(model, at, heading, true)
+        self.spawn_vehicle_with(model, at, heading, true, false)
     }
 
     /// Spawns a vehicle of a loaded vehicle model at `at`, facing `heading` (radians), and leaves it
     /// there: it isn't moved beside the player and the player isn't seated (e.g. another player's car
     /// in multiplayer). Errors as [`Game::spawn_vehicle`].
     pub fn spawn_vehicle_at(&self, model: Model, at: Vec3, heading: f32) -> Result<Vehicle<'_>> {
-        self.spawn_vehicle_with(model, at, heading, false)
+        self.spawn_vehicle_with(model, at, heading, false, false)
     }
 
-    fn spawn_vehicle_with(&self, model: Model, at: Vec3, heading: f32, beside_player: bool) -> Result<Vehicle<'_>> {
+    /// Like [`Game::spawn_vehicle_at`], but exactly at `at`: its height is kept, not put on the
+    /// ground under it. For aircraft made in the air (freeze it until its pilot is in).
+    pub fn spawn_vehicle_in_air(&self, model: Model, at: Vec3, heading: f32) -> Result<Vehicle<'_>> {
+        self.spawn_vehicle_with(model, at, heading, false, true)
+    }
+
+    fn spawn_vehicle_with(&self, model: Model, at: Vec3, heading: f32, beside_player: bool, keep_height: bool) -> Result<Vehicle<'_>> {
         if !at.is_finite() || !heading.is_finite() {
             return Err(Error::InvalidArgument("position and heading must be finite"));
         }
@@ -708,7 +764,7 @@ impl<'r> Game<'r> {
             .or_else(|| player_pos.and_then(|p| engine::ground_z(Vec3::new(p.x, p.y, p.z + 50.0))))
             .or_else(|| engine::terrain_height(at.x, at.y))
             .or_else(|| player_pos.map(|p| p.z));
-        if let Some(z) = z {
+        if let (Some(z), false) = (z, keep_height) {
             at.z = z + 0.5;
         }
         let (ptr, params) = engine::create_vehicle(info.id, at, heading).ok_or(Error::Refused("vehicle creation"))?;
@@ -729,21 +785,13 @@ impl<'r> Game<'r> {
             // Left where asked: on the ground there once physics is ready is the caller's business.
             let _ = unsafe { engine::flip_upright(ptr) };
         } else if let Some(ped_slot) = Pool::Peds.slot_of(ped) {
-            // SAFETY: live ped/vehicle from the checks above.
-            unsafe {
-                let feet = engine::position(ped);
-                let h = engine::heading(ped);
-                let next_to = feet + math::forward(h) * VEHICLE_SETTLE_AHEAD_M;
-                engine::set_entity_world_position(ptr, next_to);
-                let _ = engine::flip_upright(ptr);
-            }
             self.state.borrow_mut().vehicle_settle = Some(VehicleSettle::Created {
                 veh: ptr,
                 veh_slot: v.slot,
                 ped,
                 ped_slot,
                 since: self.now,
-                placed: false,
+                held: None,
             });
         }
         let actual = unsafe { engine::position(ptr) };
@@ -783,6 +831,17 @@ impl<'r> Game<'r> {
         best.and_then(|(_, v)| Vehicle::from_ptr(v)).ok_or(Error::NotFound)
     }
 
+    /// Whether a previously requested vehicle is still claiming or settling on the ground.
+    pub fn vehicle_spawn_pending(&self) -> bool {
+        self.state.borrow().vehicle_settle.is_some()
+    }
+
+    /// Last successfully settled cheat vehicle, with pool-generation validation.
+    pub fn last_cheat_vehicle(&self) -> Option<Vehicle<'_>> {
+        let (ptr, slot) = self.state.borrow().last_cheat_vehicle?;
+        Vehicle::from_ptr(ptr).filter(|v| v.slot == slot)
+    }
+
     /// Keeps the last vehicle spawned with [`Game::spawn_vehicle_cheat`]: the next cheat spawn leaves it
     /// in the world instead of deleting it.
     pub fn keep_cheat_vehicle(&self) {
@@ -802,6 +861,12 @@ impl<'r> Game<'r> {
             return Err(Error::WrongModelKind);
         }
         self.player()?;
+        if self.vehicle_spawn_pending() { return Err(Error::Refused("a vehicle is still spawning")); }
+        let known = known_vehicles(model.hash());
+        let mut state = self.state.borrow_mut();
+        state.cheat_known = Some((model.hash(), known));
+        state.last_cheat_vehicle = None;
+        drop(state);
         engine::cheat_spawn_vehicle(model.hash());
         crate::log!("asked the game's vehicle cheat for {model}");
         Ok(())
@@ -820,13 +885,21 @@ impl<'r> Game<'r> {
         let _ = engine::lookup_model(model.hash()).ok_or(Error::UnknownModel)?;
         let ped = engine::local_ped();
         let ped_slot = Pool::Peds.slot_of(ped).ok_or(Error::Refused("no player ped"))?;
-        self.state.borrow_mut().vehicle_settle = Some(VehicleSettle::AwaitCheat {
+        // The cars of the model from just before the cheat fired (spawn_vehicle_cheat took them); without
+        // that list, the ones here now (the cheat queues its car, it is not in the pool yet).
+        let mut st = self.state.borrow_mut();
+        let known = match st.cheat_known.take() {
+            Some((m, k)) if m == model.hash() => k,
+            _ => known_vehicles(model.hash()),
+        };
+        st.vehicle_settle = Some(VehicleSettle::AwaitCheat {
             model: model.hash(),
             ped,
             ped_slot,
             since: self.now,
             veh: None,
-            placed: false,
+            known,
+            held: None,
             seat,
         });
         Ok(())
@@ -1129,18 +1202,31 @@ impl Player<'_> {
         Ok(unsafe { engine::can_take_weapon(ped, weapon.hash()) })
     }
 
-    /// Teleports the player (on foot) to the map waypoint: high above it at once, then onto the
-    /// ground as soon as the game has loaded it (within a few seconds). [`Error::NotFound`] without a
-    /// waypoint.
+    /// Teleports the player to the map waypoint: high above it at once, then onto the ground as
+    /// soon as the game has loaded it (within a few seconds). In a vehicle, the vehicle goes too,
+    /// with everyone in it. [`Error::NotFound`] without a waypoint.
     pub fn teleport_to_waypoint(&self) -> Result<()> {
         let ped = self.live()?;
         let (x, y) = engine::waypoint().ok_or(Error::NotFound)?;
-        if self.vehicle()?.is_some() {
-            return Err(Error::Refused("get out of the vehicle first"));
-        }
         let high = engine::terrain_height(x, y).map_or(1000.0, |h| h + 10.0);
         // SAFETY: `live` checked the ped.
-        unsafe { engine::set_ped_position(ped, Vec3::new(x, y, high), true) };
+        let veh = unsafe { engine::ped_vehicle(ped) }.and_then(|v| Pool::Vehicles.slot_of(v).map(|slot| (v, slot)));
+        let moved_car = match veh {
+            // SAFETY: the pool slot proves the vehicle is live; occupants move with it.
+            Some((v, _)) => unsafe {
+                let ok = engine::set_entity_position(v, Vec3::new(x, y, high), true);
+                if ok { let _ = engine::set_velocity(v, Vec3::ZERO); }
+                ok
+            },
+            None => false,
+        };
+        if veh.is_some() && !moved_car {
+            return Err(Error::Unsupported("moving this kind of vehicle"));
+        }
+        if !moved_car {
+            // SAFETY: `live` checked the ped.
+            unsafe { engine::set_ped_position(ped, Vec3::new(x, y, high), true) };
+        }
         self.state.borrow_mut().teleport = Some(Teleport {
             ped,
             slot: self.slot,
@@ -1148,8 +1234,9 @@ impl Player<'_> {
             y,
             high,
             since: self.now,
+            veh: veh.filter(|_| moved_car),
         });
-        crate::log!("teleport: to the waypoint at ({x:.1}, {y:.1}), waiting at height {high:.1}");
+        crate::log!("teleport: to the waypoint at ({x:.1}, {y:.1}){}, waiting at height {high:.1}", if moved_car { " in a vehicle" } else { "" });
         Ok(())
     }
 
@@ -1171,6 +1258,7 @@ impl Player<'_> {
             y,
             high,
             since: self.now,
+            veh: None,
         });
         crate::log!("teleport: to the ground at ({x:.1}, {y:.1}), waiting at height {high:.1}");
         Ok(())
@@ -1430,18 +1518,37 @@ impl<'g> Vehicle<'g> {
     }
 }
 
-/// Nearest live vehicle of `model_hash` within [`CHEAT_VEHICLE_RADIUS_M`] of `ped`.
+/// The live cars of `model_hash` with their pool slot (index and generation).
+fn known_vehicles(model_hash: u64) -> Vec<(usize, u32)> {
+    Pool::Vehicles
+        .live()
+        .into_iter()
+        // SAFETY: `live` only lists live pool slots.
+        .filter(|&v| unsafe { engine::model_of(v) } == model_hash)
+        .filter_map(|v| Pool::Vehicles.slot_of(v).map(|s| (v, s)))
+        .collect()
+}
+
+/// Nearest live vehicle of `model_hash` within [`CHEAT_VEHICLE_RADIUS_M`] of `ped`, leaving out the
+/// `known` ones (same object: same address and same slot generation).
 ///
 /// # Safety
 /// `ped` must be a live `CPed`.
-unsafe fn find_cheat_vehicle(ped: usize, model_hash: u64) -> Option<usize> {
+unsafe fn find_cheat_vehicle(ped: usize, model_hash: u64, known: &[(usize, u32)]) -> Option<usize> {
     let here = engine::position(ped);
     let mut best: Option<(f32, usize)> = None;
     for v in Pool::Vehicles.live() {
         if engine::model_of(v) != model_hash {
             continue;
         }
-        let d = engine::position(v).distance(here);
+        let slot = Pool::Vehicles.slot_of(v);
+        if known.iter().any(|&(k, s)| k == v && Some(s) == slot) {
+            continue;
+        }
+        // Distance on the ground plane: a car the cheat dropped high above the ped is still the one
+        // to claim (by 3D distance it could fall outside the radius and never be found).
+        let p = engine::position(v);
+        let d = Vec3::new(p.x - here.x, p.y - here.y, 0.0).length();
         if d <= CHEAT_VEHICLE_RADIUS_M && best.is_none_or(|(b, _)| d < b) {
             best = Some((d, v));
         }

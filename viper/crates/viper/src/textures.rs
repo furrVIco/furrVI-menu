@@ -154,6 +154,11 @@ impl RuntimeTexture {
         matches!(engine::texture_request_state(self.id), Some((s, _)) if s == 6 || s == 7 || s == tr::STATE_FREE)
     }
 
+    /// The request's raw `(state, slot)` for diagnostics (states are in `viper_rt::layout::game::tex_request`).
+    pub fn request_state(self, _: &Game<'_>) -> Option<(u32, u32)> {
+        engine::texture_request_state(self.id)
+    }
+
     /// The dictionary, once ready.
     pub fn dict(self, _: &Game<'_>) -> Option<TextureDict> {
         match engine::texture_request_state(self.id) {

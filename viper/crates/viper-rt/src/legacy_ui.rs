@@ -52,13 +52,14 @@ unsafe fn ui_extent(mgr: usize) -> Option<(f32, f32)> {
 #[repr(C, align(16))]
 struct ViewParams([u8; mv::PARAMS_SIZE]);
 
-fn view_params(hash: u32, width: f32, height: f32) -> ViewParams {
+/// Nudge the menu movie down so the banner isn't clipped under the host FPS overlay /
+/// letterbox (trainer menu was losing its top edge on Series S / Victory).
+pub const MENU_TOP_PAD: f32 = 48.0;
+
+fn view_params(hash: u32, width: f32, height: f32, top_pad: f32) -> ViewParams {
     let mut params = ViewParams([0u8; mv::PARAMS_SIZE]);
     let mut put = |at: usize, v: [u8; 4]| params.0[at..at + 4].copy_from_slice(&v);
-    // Nudge the movie down so the banner isn't clipped under the host FPS overlay /
-    // letterbox (trainer menu was losing its top edge on Series S / Victory).
-    const MENU_TOP_PAD: f32 = 48.0;
-    put(mv::PARAMS_POS + 4, MENU_TOP_PAD.to_le_bytes());
+    put(mv::PARAMS_POS + 4, top_pad.to_le_bytes());
     put(mv::PARAMS_EXTENT, width.to_le_bytes());
     put(mv::PARAMS_EXTENT + 4, height.to_le_bytes());
     put(mv::PARAMS_SCALED_EXTENT, width.to_le_bytes());
@@ -119,6 +120,15 @@ impl Movie {
     /// # Safety
     /// Call only on VIper's home thread inside the hook, once the game's UI is up.
     pub unsafe fn create(bytes: &'static [u8], name: &str, slot: u16) -> Result<Movie, &'static str> {
+        Self::create_padded(bytes, name, slot, MENU_TOP_PAD)
+    }
+
+    /// [`Movie::create`] with the view's top edge `top_pad` UI pixels down (0: the whole screen, for a
+    /// full-screen overlay; the menu uses [`MENU_TOP_PAD`]).
+    ///
+    /// # Safety
+    /// As [`Movie::create`].
+    pub unsafe fn create_padded(bytes: &'static [u8], name: &str, slot: u16, top_pad: f32) -> Result<Movie, &'static str> {
         let scene_id = SCENE_ID.wrapping_add(slot as u32);
         let store = game_addr(g::SCALEFORM_STORE);
         if rd::<usize>(store) != game_addr(g::SCALEFORM_STORE_VTABLE) {
@@ -172,7 +182,7 @@ impl Movie {
         let (width, height) = ui_extent(mgr).ok_or("the game has no movie view to take the UI size from yet")?;
         let request = ss::REQUEST_LOADED | (rd::<u32>(store + ss::MODULE_BASE) + (slot & ss::SLOT_INDEX_MASK));
         let reference = Box::new([hash, request, mv::PARAMS_FLAGS]);
-        let params = view_params(hash, width, height);
+        let params = view_params(hash, width, height, top_pad);
         let alloc = call!(g::GAME_ALLOC, fn(usize) -> usize);
         let view = alloc(mv::SIZE);
         if view == 0 {
@@ -318,7 +328,7 @@ mod tests {
 
     #[test]
     fn view_params_ask_for_the_game_ui_size() {
-        let v = view_params(0xdead_beef, 3840.0, 2160.0);
+        let v = view_params(0xdead_beef, 3840.0, 2160.0, MENU_TOP_PAD);
         assert_eq!(&v as *const ViewParams as usize % 16, 0, "aligned for the game's vector loads");
         let p: &[u8] = &v.0;
         assert_eq!((f32_at(p, mv::PARAMS_EXTENT), f32_at(p, mv::PARAMS_EXTENT + 4)), (3840.0, 2160.0));

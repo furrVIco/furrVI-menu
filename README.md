@@ -1,6 +1,6 @@
 # FurrVI mod menu: source
 
-**Private repository.** This is the source of the FurrVI menu the launcher installs into the game folder:
+This is the source of the FurrVI menu the launcher installs into the game folder:
 
 | File in the game folder | Built from |
 |---|---|
@@ -16,6 +16,13 @@
 - **Scaleform menu** (`viper/crates/viper/menu`): `build-menu.bat`, with Haxe 4 on `PATH` or in `%HAXE%`.
   - The built `menu.gfx` / `menu.swf` are checked in, so the DLL builds without Haxe.
 - **ScriptHook VI** (C++, CMake + MSVC): configure `scripthook-vi` into `build`, then build the `trainer` and core targets.
+
+## The Cars page
+
+- **Add-on cars**, **Replacement cars** and **Liveries** saved into the game by the FurrVI launcher, then your saved vehicles.
+- The launcher writes the lists: `mods\viper-trainer\addon_set.txt` and `mods\viper-trainer\saved_cars.txt` (`addons.rs`).
+
+Parts of FurrVI's own personal build (its extra rows) are not in this source.
 
 No game files are here. Game-derived data and build outputs stay out of the repository.
 

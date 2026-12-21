@@ -1153,6 +1153,36 @@ site!(
     /// `ShaderParams* Entity_GetShaderParams(drawable)`; the drawable is `*(entity + ENTITY_DRAWABLE)`.
     ENTITY_SHADER_PARAMS, 0x04F5_6F90, [0x48 0x83 0xc1 0x18 0xba 0x15 0x00 0x00 0x00 0xe9 0x32 0x96 0x11 0x00]);
 pub const ENTITY_DRAWABLE: usize = 0x28;
+
+// --- Native RAGE9 Skeleton, Drawables, Meshlets & Shader Textures -----------------------------------
+
+site!(
+    /// `crSkeleton* CPed::GetSkeleton(CEntity*)` (`CPed::vtable[+0xA8]`).
+    CPED_GET_SKELETON, 0x04E2_58A0, [0x56 0x48 0x83 0xec 0x20 0x48 0x89 0xce 0xe8 0x43 0x00 0x00 0x00 0x48 0x85 0xc0]);
+site!(
+    /// `bool crSkeleton::ConvertBoneIdToIndex(crSkeleton*, u32 boneId, i32* outIdx)`.
+    SKEL_CONVERT_BONE_ID_TO_IDX, 0x0007_46E0, [0x41 0x57 0x41 0x56 0x41 0x55 0x41 0x54 0x56 0x57 0x55 0x53 0x48 0x83 0xec 0x38]);
+site!(
+    /// `u8 grcEffect::LookupVar(grcEffect*, u32 hash, u8 varType)` (1-based index, 0 = not found).
+    GRC_EFFECT_LOOKUP_VAR, 0x04F2_9860, [0x56 0x57 0x53 0x48 0x83 0xec 0x20 0x44 0x89 0xc3 0x89 0xd6 0x48 0x89 0xcf 0xe8]);
+site!(
+    /// `grcTextureView* grcInstanceData::GetTextureView(u64* data, u16 slot)`.
+    GRC_INSTANCE_GET_TEXTURE_VIEW, 0x04EE_12A0, [0x48 0x8b 0x04 0xd1 0x48 0x85 0xc0 0x79 0x3c 0x48 0xb9 0xff 0xff 0xff 0xff 0xff]);
+site!(
+    /// `void grmShader::SetTextureBySlot(grmShader*, u16 slot, u8 varType, grcTextureView* view, usize streamingRef)`.
+    GRM_SHADER_SET_TEXTURE_BY_SLOT, 0x04F6_6840, [0x41 0x56 0x56 0x57 0x53 0x48 0x83 0xec 0x28 0x45 0x84 0xc0 0x0f 0x85 0x86 0x00]);
+site!(
+    /// `void grmShaderGroup::SetTextureByHash(grmShaderGroup*, u32 varHash, grcTexture* tex)`.
+    GRM_SHADER_GROUP_SET_TEXTURE_BY_HASH, 0x0029_3E90, [0x41 0x57 0x41 0x56 0x41 0x54 0x56 0x57 0x55 0x53 0x48 0x83 0xec 0x30 0x0f 0xb7]);
+site!(
+    /// `void StreamingTexRef_AddRef(usize refPtr, u32 flag /* 0x20 */)`.
+    STREAMING_TEX_REF_ADDREF, 0x000E_9BE0, [0x41 0x57 0x41 0x56 0x41 0x54 0x56 0x57 0x53 0x48 0x83 0xec 0x28 0x48 0x89 0xcb]);
+site!(
+    /// `void StreamingTexRef_ReleaseRef(usize refPtr, u32 flag /* 0x20 */)`.
+    STREAMING_TEX_REF_RELEASE, 0x0010_8700, [0x56 0x57 0x53 0x48 0x83 0xec 0x20 0x48 0x89 0xcf 0x48 0x8d 0x0d 0x2f 0x51 0xb3]);
+site!(
+    /// `sgaBuffer* sgaBuffer::Create(u32 elemCount, u32 elemStride, u32 memType, const SgaBufferInitData* init, u32 flags, u8 a6, u8 fmt1, u8 fmt2, const char* name)`.
+    SGA_BUFFER_CREATE, 0x006E_BAA0, [0x41 0x57 0x41 0x56 0x41 0x55 0x41 0x54 0x56 0x57 0x55 0x53 0x48 0x83 0xec 0x58]);
 site!(
     /// `void Drawable_Invalidate(drawable, u8 flags)`: the refresh the vehicle appearance update
     /// (RVA 0x3D43000) calls with flags 0x18 on `*(entity + ENTITY_DRAWABLE)` after fitting an item
@@ -1177,6 +1207,143 @@ pub const APPEARANCE_PAINT_SET: usize = 0x20;
 pub const APPEARANCE_PAINT_VARIATION: usize = 0x61;
 /// Appearance component: update flags (`u8`; 0x20 = queued for the appearance update pass).
 pub const APPEARANCE_DIRTY: usize = 0x4E9;
+/// Native RAGE9 ped drawable, geometry, meshlet, shader, and skeleton offsets.
+pub mod native_mesh {
+    // CPedDrawHandler (`*(ped + ENTITY_DRAWABLE)`)
+    pub const DH_DRAWABLE: usize = 0x08;
+    pub const DH_RENDER_DATA_MAIN: usize = 0x150;
+    pub const DH_RENDER_DATA_RENDER: usize = 0x158;
+    // CPedRenderData (`*(dh + 0x158)` / `*(dh + 0x150)`)
+    pub const RD_META_ARRAY: usize = 0x10;
+    pub const RD_COMP_COUNT: usize = 0x1C;
+    /// Per-component records (`0x110` bytes each, see `ped_outfit::RDREC_*`).
+    pub const RD_COMP_RECORDS: usize = 0x20;
+    pub const RD_COMP_ENTRIES: usize = 0x48;
+    pub const RD_LOW_LOD_COUNT: usize = 0x170;
+    pub const RD_HIDDEN_MASK: usize = 0x38C;
+    // CompDrawEntry (`*(rd + 0x48) + i * 0x60`)
+    pub const COMP_ENTRY_STRIDE: usize = 0x60;
+    pub const COMP_DRW_LOW: usize = 0x00;
+    pub const COMP_SG_LOW: usize = 0x08;
+    pub const COMP_DRW_MID: usize = 0x18;
+    pub const COMP_SG_MID: usize = 0x20;
+    pub const COMP_DRW_HD: usize = 0x30;
+    pub const COMP_SG_HD: usize = 0x38;
+    pub const COMP_FLAGS: usize = 0x4B;
+    // crSkeleton (`CPED_GET_SKELETON`)
+    pub const SKEL_BUFFER: usize = 0x00;
+    pub const SKEL_PARENT_MTX: usize = 0x08;
+    pub const SKEL_NUM_SUB_SKELS: usize = 0x14;
+    pub const SKEL_DATA_ARRAY: usize = 0x18;
+    pub const SKEL_PRIMARY_BONES: usize = 0x1D0;
+    pub const SKEL_TOTAL_BONES: usize = 0x1D4;
+    pub const SKEL_ACTIVE_BONES: usize = 0x1D8;
+    pub const TRANSFORM_V_SIZE: usize = 0x30;
+    // crSkeletonData
+    pub const SKEL_DATA_BONES: usize = 0x28;
+    pub const SKEL_DATA_INV_JOINTS: usize = 0x30;
+    pub const SKEL_DATA_PARENTS: usize = 0x40;
+    pub const SKEL_DATA_NUM_BONES: usize = 0x6C;
+    pub const BONE_DATA_STRIDE: usize = 0x50;
+    pub const BONE_DATA_ID_OFF: usize = 0x1C;
+    // rmcDrawable
+    pub const DRAWABLE_SHADER_GROUP: usize = 0x10;
+    pub const DRAWABLE_LODS: usize = 0x50;
+    pub const DRAWABLE_BUCKET_MASKS: usize = 0x80;
+    // grmShaderGroup
+    pub const SG_SHADERS: usize = 0x10;
+    pub const SG_COUNT: usize = 0x18;
+    // grmShader / grcEffect
+    pub const SHADER_TEMPLATE: usize = 0x00;
+    pub const SHADER_DATA: usize = 0x10;
+    pub const EFFECT_LOCAL_COUNT: usize = 0x04;
+    pub const EFFECT_LOCALS: usize = 0x50;
+    // grmLod
+    pub const LOD_MODELS: usize = 0x00;
+    pub const LOD_COUNT: usize = 0x08;
+    // grmModel
+    pub const MODEL_GEOMS: usize = 0x08;
+    pub const MODEL_GEOM_COUNT: usize = 0x10;
+    pub const MODEL_MATRIX_COUNT: usize = 0x14;
+    pub const MODEL_SHADER_IDX: usize = 0x20;
+    pub const MODEL_MASK: usize = 0x34;
+    pub const MODEL_FLAGS: usize = 0x35;
+    // grmGeometry
+    pub const GEOM_VB: usize = 0x08;
+    pub const GEOM_IB: usize = 0x10;
+    pub const GEOM_VDECL: usize = 0x20;
+    pub const GEOM_PRESKIN: usize = 0x38;
+    pub const GEOM_MESHLET: usize = 0x40;
+    // grcVertexBuffer (`sgaBuffer` subclass)
+    pub const VB_VERT_COUNT: usize = 0x08;
+    pub const VB_STRIDE: usize = 0x0C;
+    pub const VB_GPU_ADDR: usize = 0x18;
+    pub const VB_D3D_RES: usize = 0x20;
+    pub const VB_VIEW: usize = 0x28;
+    pub const VB_GPU_VA: usize = 0x38;
+    pub const VB_CHANNEL_LAYOUT: usize = 0x40;
+    // VertexChannelLayout (`*(grcVertexBuffer + 0x40)`)
+    pub const VCL_OFFSETS: usize = 0x00;
+    pub const VCL_STRIDES: usize = 0xD0;
+    pub const VCL_PRESENT: usize = 0x104;
+    pub const VCL_VERT_COUNT: usize = 0x138;
+    // grcIndexBuffer
+    pub const IB_INDEX_COUNT: usize = 0x08;
+    pub const IB_STRIDE: usize = 0x0C;
+    pub const IB_GPU_ADDR: usize = 0x38;
+    // grcVertexDeclaration
+    pub const VDECL_ATTR_MASK: usize = 0x08;
+    pub const VDECL_FORMATS: usize = 0x18;
+    pub const VDECL_ELEM_OFFSETS: usize = 0x118;
+    // MeshletData (`*(grmGeometry + 0x40)`)
+    pub const MD_BUFFER: usize = 0x00;
+    pub const MD_HEADER: usize = 0x08;
+    // sgaBuffer (`*(MeshletData + 0x00)`)
+    pub const SGA_BUF_ELEM_COUNT: usize = 0x08;
+    pub const SGA_BUF_STRIDE: usize = 0x0C;
+    pub const SGA_BUF_FLAGS: usize = 0x0E;
+    pub const SGA_BUF_TYPE_FMT: usize = 0x10;
+    pub const SGA_BUF_CPU_PTR: usize = 0x18;
+    pub const SGA_BUF_D3D_RES: usize = 0x20;
+    pub const SGA_BUF_VIEW: usize = 0x28;
+    pub const SGA_BUF_GPU_ADDR: usize = 0x38;
+    pub const SGA_VIEW_SRV_DESC: usize = 0x18;
+    // Standard sampler JOAAT hashes
+    pub const HASH_DIFFUSE_TEX: u32 = 0xC8E8_C282;
+    pub const HASH_BUMP_TEX: u32 = 0xD7C3_8241;
+    pub const HASH_SPEC_TEX: u32 = 0xC1C0_1CC4;
+    // GTA VI 32-bit lowercase JOAAT humanoid body bone IDs
+    pub const BONE_ROOT: u32 = 0x6686_685C;
+    pub const BONE_PELVIS: u32 = 0x8133_DE19;
+    pub const BONE_SPINE0: u32 = 0x41E5_D6A1;
+    pub const BONE_SPINE1: u32 = 0xE072_93B0;
+    pub const BONE_SPINE2: u32 = 0xF242_374F;
+    pub const BONE_SPINE3: u32 = 0x2B3F_A955;
+    pub const BONE_SPINE4: u32 = 0xFA0C_C6E4;
+    pub const BONE_SPINE5: u32 = 0xA54D_1D66;
+    pub const BONE_NECK0: u32 = 0x216B_0232;
+    pub const BONE_NECK1: u32 = 0x5F05_7D66;
+    pub const BONE_NECK2: u32 = 0x4F97_DE8B;
+    pub const BONE_NECK3: u32 = 0x7A87_3469;
+    pub const BONE_HEAD: u32 = 0x34C5_3E77;
+    pub const BONE_L_CLAVICLE: u32 = 0xFB61_FBB5;
+    pub const BONE_L_UPPER_ARM: u32 = 0x3363_E579;
+    pub const BONE_L_FOREARM: u32 = 0x052E_A8FA;
+    pub const BONE_L_HAND: u32 = 0xA49B_BD43;
+    pub const BONE_R_CLAVICLE: u32 = 0xB130_45DC;
+    pub const BONE_R_UPPER_ARM: u32 = 0x0295_D8F8;
+    pub const BONE_R_FOREARM: u32 = 0xB409_B89D;
+    pub const BONE_R_HAND: u32 = 0xB35A_BA83;
+    pub const BONE_L_THIGH: u32 = 0x3314_F242;
+    pub const BONE_L_CALF: u32 = 0xAF6F_89C0;
+    pub const BONE_L_FOOT: u32 = 0x3EC3_BB37;
+    pub const BONE_L_TOE0: u32 = 0x7E92_B994;
+    pub const BONE_R_THIGH: u32 = 0x364E_7F26;
+    pub const BONE_R_CALF: u32 = 0xD1BD_2D01;
+    pub const BONE_R_FOOT: u32 = 0xAFCE_3373;
+    pub const BONE_R_TOE0: u32 = 0xC5AE_0503;
+}
+
 /// Shader params: the vehicle's own dirt level (f32 0..1, what [`SET_VEHICLE_DIRT_LEVEL`] writes).
 pub const SHADER_DIRT: usize = 0x678;
 site!(
@@ -1281,6 +1448,28 @@ pub const APPEARANCE_ITEMS_MAX: u32 = 512;
 /// white). Whether the game draws a changed value without rebuilding the car is what the trainer's
 /// Body paint tests.
 pub const APPEARANCE_PAINT: usize = 0x28;
+/// The mod item catalogue (0.10.2 research, build 1794606036): a pointer at this RVA to a structure
+/// with a `u32` entry count at +0x14 and a `u32*` array of offsets at +0x18. Each offset indexes
+/// [`ITEM_DATABASE_BASE`]'s pointer; an entry is a mod item when its +0x19 byte is 1, its hash is at
+/// +0x20, its slot definition pointer at +0x10 (slot name hash at +0x0C), and its traits at +0x50
+/// (ids from byte +0x71, total count at +0x2C, first index at +0x70).
+pub const MOD_ITEM_CATALOG: u32 = 0x0AB8_3EB8;
+/// The item database's base pointer; catalogue offsets are relative to it.
+pub const ITEM_DATABASE_BASE: u32 = 0x0AB8_3EC0;
+/// Paint slot name hashes: primary, secondary, a third colour, and the secondary fallback some models use.
+pub const PAINT_SLOT_PRIMARY: u32 = 0xFDB5_08CB;
+pub const PAINT_SLOT_SECONDARY: u32 = 0x9685_3611;
+pub const PAINT_SLOT_THIRD: u32 = 0x5A3D_8325;
+pub const PAINT_SLOT_SECONDARY_ALT: u32 = 0x32A8_7BF6;
+/// The four paint slots, as the game's paint items name them.
+pub const PAINT_SLOTS: [u32; 4] = [PAINT_SLOT_PRIMARY, PAINT_SLOT_SECONDARY, PAINT_SLOT_THIRD, PAINT_SLOT_SECONDARY_ALT];
+/// The paint trait id (an item whose traits include it is a paint even when its slot isn't one of [`PAINT_SLOTS`]).
+pub const ITEM_TRAIT_PAINT: u32 = 0x03;
+/// `bool (u32 item, i32* r, i32* g, i32* b)`: the purchasable paint's colour (0..255), false when the item
+/// isn't a purchasable paint. Not in the verified command table: resolve it by hash at run time.
+pub const GET_PURCHASABLE_PAINT_RGB: u64 = 0xCC96_74C5_3671_0C5C;
+/// `u32 (u32 item)`: the paint slot name hash of a paint item. Resolve it by hash at run time.
+pub const GET_MOD_ITEM_SLOT: u64 = 0xAC7E_989C_A030_3B7A;
 /// The entity-component world the component functions take (a game global; checked for null).
 pub const ECS_WORLD: u32 = 0x0AB5_6E30;
 pub const VEH_DAMAGE_PROOF_ALL: u8 = 0b111;
@@ -2791,8 +2980,10 @@ command!(
     /// `(Handle vehicle, u32 part) -> bool`: one of the vehicle's 64 part state flags by its hash (see [`VEHICLE_PARTS_COMPONENT`]); `false` for a part the vehicle doesn't have.
     GET_VEHICLE_PART_STATE, 0x67AB7A0838693A63, 0x04A83F70, [0x56 0x57 0x48 0x83 0xec 0x38 0x83 0x79 0x10 0x00 0x48 0x89 0xce 0x78 0x3f 0x48], 0x04A83FC1, [0x48 0xb9 0x63 0x3a 0x69 0x38 0x08 0x7a 0xab 0x67]);
 command!(
-    /// `(Handle vehicle, u32 item_hash)`: installs an allowed customisation item on the vehicle's appearance component. Caller must verify [`VEHICLE_APPEARANCE_COMPONENT`] is non-null.
-    ADD_VEHICLE_CUSTOM_ITEM, 0xBAF45734DD937C4E, 0x04A8CF40, [0x56 0x57 0x48 0x83 0xec 0x38 0x83 0x79 0x10 0x00 0x48 0x89 0xce 0x78 0x35 0x48], 0x04A8CF87, [0x48 0xb9 0x4e 0x7c 0x93 0xdd 0x34 0x57 0xf4 0xba]);
+    /// `(Handle vehicle, u32 item_hash, bool)`: fits an allowed customisation item on the vehicle's
+    /// appearance component. The flag is false (what the mod shop passes). Caller must verify
+    /// [`VEHICLE_APPEARANCE_COMPONENT`] is non-null. Takes four argument slots (handle is two).
+    ADD_VEHICLE_CUSTOM_ITEM, 0xF8D9720AB9633C40, 0x04A7E390, [0x56 0x57 0x48 0x83 0xec 0x38 0x83 0x79 0x10 0x00 0x48 0x89 0xce 0x78 0x35 0x48], 0x04A7E3D7, [0x48 0xb9 0x40 0x3c 0x63 0xb9 0x0a 0x72 0xd9 0xf8]);
 command!(
     /// `(Handle vehicle, u32 slot_name_hash) -> u32`: the item fitted in the named slot (scripts pass
     /// `joaat("tracker")`, `joaat("cargo")`), 0 when none. 0x141244DC0 walks the fitted item list of the
@@ -2800,8 +2991,10 @@ command!(
     /// item hash (+0x20).
     GET_VEHICLE_ITEM_IN_SLOT, 0x5F92584040AFFA8B, 0x04A82780, [0x56 0x57 0x48 0x83 0xec 0x38 0x83 0x79 0x10 0x00 0x48 0x89 0xce 0x78 0x3e 0x48], 0x04A827D0, [0x48 0xb9 0x8b 0xfa 0xaf 0x40 0x40 0x58 0x92 0x5f]);
 command!(
-    /// `(Handle vehicle, u32 item_hash)`: removes a customisation item from the vehicle's appearance component. Caller must verify [`VEHICLE_APPEARANCE_COMPONENT`] is non-null.
-    REMOVE_VEHICLE_CUSTOM_ITEM, 0xF8D9720AB9633C40, 0x04A7E390, [0x56 0x57 0x48 0x83 0xec 0x38 0x83 0x79 0x10 0x00 0x48 0x89 0xce 0x78 0x35 0x48], 0x04A7E3D7, [0x48 0xb9 0x40 0x3c 0x63 0xb9 0x0a 0x72 0xd9 0xf8]);
+    /// `(Handle vehicle, u32 item_hash)`: removes a customisation item from the vehicle's appearance
+    /// component. Caller must verify [`VEHICLE_APPEARANCE_COMPONENT`] is non-null. Takes three argument
+    /// slots (handle is two).
+    REMOVE_VEHICLE_CUSTOM_ITEM, 0xBAF45734DD937C4E, 0x04A8CF40, [0x56 0x57 0x48 0x83 0xec 0x38 0x83 0x79 0x10 0x00 0x48 0x89 0xce 0x78 0x35 0x48], 0x04A8CF87, [0x48 0xb9 0x4e 0x7c 0x93 0xdd 0x34 0x57 0xf4 0xba]);
 command!(
     /// `(Handle vehicle, u32 wheel, bool on_rim) -> bool`: whether the tyre at `wheel` (0..=5) is burst (or completely on the rim when `on_rim` is true).
     IS_VEHICLE_TYRE_BURST, 0x0522993D57192214, 0x04A8AAF0, [0x56 0x57 0x48 0x83 0xec 0x38 0x83 0x79 0x10 0x00 0x48 0x89 0xce 0x78 0x47 0x48], 0x04A8AB49, [0x48 0xb9 0x14 0x22 0x19 0x57 0x3d 0x99 0x22 0x05]);
@@ -3141,6 +3334,15 @@ pub const SUPPORTED: Build = Build {
         VEHICLE_PART_RESTORE,
         ENTITY_SHADER_PARAMS,
         DRAWABLE_INVALIDATE,
+        CPED_GET_SKELETON,
+        SKEL_CONVERT_BONE_ID_TO_IDX,
+        GRC_EFFECT_LOOKUP_VAR,
+        GRC_INSTANCE_GET_TEXTURE_VIEW,
+        GRM_SHADER_SET_TEXTURE_BY_SLOT,
+        GRM_SHADER_GROUP_SET_TEXTURE_BY_HASH,
+        STREAMING_TEX_REF_ADDREF,
+        STREAMING_TEX_REF_RELEASE,
+        SGA_BUFFER_CREATE,
         APPEARANCE_REFRESH,
         VEHICLE_SET_PAINT_VARIATION,
         SHADER_SET_DIRT,

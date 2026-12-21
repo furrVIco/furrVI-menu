@@ -140,6 +140,22 @@ pub fn is_stripped(g: &Game<'_>, st: &Shared) -> bool {
     st.borrow().stripped.iter().any(|e| e.address == a && e.model == m)
 }
 
+/// Another page is about to dress the player: the outfit saved for this ped is let go, and its garments are no longer
+/// taken off again. False while a change of this page is still being applied.
+pub fn leave(g: &Game<'_>, st: &Shared) -> bool {
+    if busy(g, st) {
+        return false;
+    }
+    let Ok((a, m)) = me(g) else { return false };
+    let mut s = st.borrow_mut();
+    while let Some(i) = s.stripped.iter().position(|e| e.address == a && e.model == m) {
+        let e = s.stripped.remove(i);
+        e.saved.release(g);
+        e.spare.release(g);
+    }
+    true
+}
+
 /// Splits an outfit into what stays on (body) and the garments that come off.
 fn classify(g: &Game<'_>, items: &[Wear]) -> (Vec<Wear>, Vec<Wear>) {
     let kind_of = |h: u32| g.item_info(viper::Item::from_hash(h)).map(|i| i.kind);

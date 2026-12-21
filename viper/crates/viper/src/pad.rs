@@ -33,6 +33,12 @@ const BTN_B: u16 = 0x2000; // Xbox B / PlayStation Circle
 
 static XINPUT_GET: AtomicUsize = AtomicUsize::new(0);
 static JOY_GET: AtomicUsize = AtomicUsize::new(0);
+static JOY_CAPS: AtomicUsize = AtomicUsize::new(0);
+/// Per winmm joystick id: 0 not looked up yet, 1 Sony (PlayStation layout), 2 other.
+static JOY_KIND: [AtomicUsize; 4] = [AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0)];
+const SONY_VID: u16 = 0x054C;
+/// An XInput pad answered on the last read.
+static XINPUT_ON: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 fn resolve_xinput() -> Option<XInputGetStateFn> {
     let cached = XINPUT_GET.load(Ordering::Acquire);
@@ -74,6 +80,53 @@ struct JoyInfoEx {
 }
 
 type JoyGetPosExFn = unsafe extern "system" fn(u32, *mut JoyInfoEx) -> u32;
+/// JOYCAPSW, to the manufacturer and product ids (the USB vendor and product ids for HID pads); the rest is
+/// only room for the call to fill (728 bytes in all).
+#[repr(C)]
+struct JoyCapsW {
+    mid: u16,
+    pid: u16,
+    rest: [u8; 724],
+}
+type JoyGetDevCapsWFn = unsafe extern "system" fn(usize, *mut JoyCapsW, u32) -> u32;
+
+fn resolve_joy_caps() -> Option<JoyGetDevCapsWFn> {
+    let cached = JOY_CAPS.load(Ordering::Acquire);
+    if cached == 1 {
+        return None;
+    }
+    if cached != 0 {
+        return Some(unsafe { core::mem::transmute(cached) });
+    }
+    if let Some(f) = try_load(b"winmm.dll\0", b"joyGetDevCapsW\0") {
+        JOY_CAPS.store(f as usize, Ordering::Release);
+        return Some(unsafe { core::mem::transmute(f) });
+    }
+    JOY_CAPS.store(1, Ordering::Release);
+    None
+}
+
+/// Whether winmm joystick `id` is a Sony pad (DS4 / DualSense: Square, Cross, Circle, Triangle = buttons 1-4).
+/// Looked up once per id.
+fn joy_is_sony(id: u32) -> bool {
+    let slot = &JOY_KIND[id as usize & 3];
+    match slot.load(Ordering::Relaxed) {
+        1 => return true,
+        2 => return false,
+        _ => {}
+    }
+    let Some(caps) = resolve_joy_caps() else { return false };
+    let mut c = JoyCapsW { mid: 0, pid: 0, rest: [0; 724] };
+    // SAFETY: joyGetDevCapsW fills at most the size given.
+    let ok = unsafe { caps(id as usize, &mut c, core::mem::size_of::<JoyCapsW>() as u32) } == JOYERR_NOERROR;
+    if !ok {
+        return false;
+    }
+    let sony = c.mid == SONY_VID;
+    slot.store(if sony { 1 } else { 2 }, Ordering::Relaxed);
+    crate::log!("pad: joystick {id} is {:04x}:{:04x} ({} layout)", c.mid, c.pid, if sony { "PlayStation: Cross select, Circle back" } else { "Xbox: A select, B back" });
+    sony
+}
 
 const JOYERR_NOERROR: u32 = 0;
 const JOY_RETURNALL: u32 = 0x0000_00FF;
@@ -132,6 +185,7 @@ impl PadButtons {
         }
     }
 
+    #[allow(dead_code)]
     fn any(self) -> bool {
         self.up || self.down || self.left || self.right || self.accept || self.cancel
     }
@@ -185,11 +239,13 @@ fn read_xinput() -> PadButtons {
             thumb_ry: 0,
         },
     };
+    XINPUT_ON.store(false, Ordering::Relaxed);
     for user in 0u32..4 {
         let err = unsafe { get(user, &mut state) };
         if err != 0 {
             continue;
         }
+        XINPUT_ON.store(true, Ordering::Relaxed);
         let b = state.pad.buttons;
         return PadButtons {
             up: (b & DPAD_UP) != 0,
@@ -208,6 +264,7 @@ fn read_winmm_joy() -> PadButtons {
     let Some(get) = resolve_joy() else {
         return PadButtons::default();
     };
+    let mut acc = PadButtons::default();
     for id in 0u32..4 {
         let mut info = JoyInfoEx {
             size: core::mem::size_of::<JoyInfoEx>() as u32,
@@ -228,14 +285,19 @@ fn read_winmm_joy() -> PadButtons {
         if err != JOYERR_NOERROR {
             continue;
         }
+        // An Xbox pad read through XInput already: its winmm copy is skipped.
+        if XINPUT_ON.load(Ordering::Relaxed) && !joy_is_sony(id) {
+            continue;
+        }
         // POV hat: 0=N, 4500=NE, 9000=E, … 18000=S. DualSense D-pad is usually the hat.
         let pov = info.pov;
         let up = pov == 0 || pov == 4500 || pov == 31500;
         let down = pov == 18000 || pov == 13500 || pov == 22500;
-        // DualSense DI: Square=bit0 Cross=bit1 Circle=bit2 Triangle=bit3.
-        // Xbox / generic DI: A=bit0 B=bit1.
+        // DS4 / DualSense DI: Square=bit0 Cross=bit1 Circle=bit2 Triangle=bit3. Xbox / generic DI: A=bit0 B=bit1.
+        // By the pad's vendor id: the old guess (PlayStation only while Circle or Triangle was down) read Cross on
+        // its own as Back, while SHVI's file read it as Select, so one Cross press fired both (2026-12-11, DS4).
         let b = info.buttons;
-        let (accept, cancel) = if (b & 0x0C) != 0 {
+        let (accept, cancel) = if joy_is_sony(id) {
             ((b & 0x02) != 0, (b & 0x04) != 0)
         } else {
             ((b & 0x01) != 0, (b & 0x02) != 0)
@@ -250,18 +312,73 @@ fn read_winmm_joy() -> PadButtons {
             accept,
             cancel,
         };
-        if pad.any() || info.button_number > 0 || pov != JOY_POVCENTERED {
-            return pad;
-        }
-        // Device present but idle — still prefer it over nothing so we don't skip to next.
-        return pad;
+        // every pad counts (an idle device on a lower id used to hide the one in your hands)
+        acc = acc.or(pad);
     }
-    PadButtons::default()
+    acc
+}
+
+// ---- larp's trainer page (ASTRA, `LARP_TRAINER=1`): larp reads the pad itself (SDL / its own PlayStation driver),
+// so neither SHVI's controls nor winmm see a DS4 there, and the game kept acting on the presses (2026-12-11). larp
+// maps one page at a fixed address in the game process: it publishes the host pads' buttons, and while `menu_open`
+// is 1 with a heartbeat that moves within 1 s it holds the D-pad, A/B (Cross/Circle) and the shoulders back from
+// the game. Layout (larp gameinput.rs menu_share): magic, version, buttons, menu_open, heartbeat (u32 each).
+const LARP_PAGE: usize = 0x5A52_4F58_0000;
+const LARP_MAGIC: u32 = 0x5A52_4F58;
+const LARP_A: u32 = 0x4;
+const LARP_B: u32 = 0x8;
+const LARP_UP: u32 = 0x40;
+const LARP_DOWN: u32 = 0x80;
+const LARP_LEFT: u32 = 0x100;
+const LARP_RIGHT: u32 = 0x200;
+static LARP_SEEN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// larp's page, once it's mapped (larp maps it on its first pad poll, possibly after VIper starts).
+fn larp_page() -> Option<&'static [core::sync::atomic::AtomicU32; 5]> {
+    if !LARP_SEEN.load(Ordering::Relaxed) {
+        let r = sys::query(LARP_PAGE)?;
+        if !(r.writable() && r.base <= LARP_PAGE && LARP_PAGE + 20 <= r.base + r.size) {
+            return None;
+        }
+    }
+    // SAFETY: the page is committed read-write (checked once; larp keeps it for the process' life) and holds
+    // only u32 atomics.
+    let page = unsafe { &*(LARP_PAGE as *const [core::sync::atomic::AtomicU32; 5]) };
+    if page[0].load(Ordering::Acquire) != LARP_MAGIC {
+        return None;
+    }
+    if !LARP_SEEN.swap(true, Ordering::Relaxed) {
+        crate::log!("pad: larp's trainer page found: the pad drives the menu and is held back from the game while it's open");
+    }
+    Some(page)
+}
+
+fn read_larp() -> PadButtons {
+    let Some(page) = larp_page() else { return PadButtons::default() };
+    let b = page[2].load(Ordering::Acquire);
+    PadButtons {
+        up: b & LARP_UP != 0,
+        down: b & LARP_DOWN != 0,
+        left: b & LARP_LEFT != 0,
+        right: b & LARP_RIGHT != 0,
+        accept: b & LARP_A != 0,
+        cancel: b & LARP_B != 0,
+    }
+}
+
+/// Tells larp the menu is open (with a fresh heartbeat; call it at least once a second) or closed.
+pub fn larp_menu(open: bool) {
+    let Some(page) = larp_page() else { return };
+    if open {
+        page[4].fetch_add(1, Ordering::Release);
+    }
+    page[3].store(open as u32, Ordering::Release);
 }
 
 /// D-pad + Cross/A + Circle/B from every backend we have.
 pub fn read() -> PadButtons {
-    read_shvi_menupad()
+    read_larp()
+        .or(read_shvi_menupad())
         .or(read_xinput())
         .or(read_winmm_joy())
 }

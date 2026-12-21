@@ -1128,8 +1128,17 @@ pub unsafe fn vehicle_items_in_named_slot(veh: usize, slot_name: u32) -> Vec<u32
     out
 }
 
-/// The item hashes in a queue container (pending adds or removals); empty when there is none.
-unsafe fn custom_item_queue(comp: usize, at: usize) -> Vec<u32> {
+/// Reads `(slot_name_hash, item_hash)` from an appearance item definition (`slot = 0` when the
+/// item definition has no readable slot definition).
+unsafe fn item_def_slot_and_hash(def: usize) -> (u32, u32) {
+    let slot_def = rd::<usize>(def + g::APPEARANCE_ITEM_DEF_SLOT_DEF);
+    let slot = if plausible(slot_def) { rd::<u32>(slot_def + g::APPEARANCE_SLOT_DEF_NAME) } else { 0 };
+    (slot, rd::<u32>(def + g::APPEARANCE_ITEM_DEF_HASH))
+}
+
+/// The `(slot_name_hash, item_hash)` pairs in a queue container (pending adds or removals); empty
+/// when there is none.
+unsafe fn custom_item_queue_with_slots(comp: usize, at: usize) -> Vec<(u32, u32)> {
     let container = rd::<usize>(comp + at);
     if !plausible(container) {
         return Vec::new();
@@ -1142,9 +1151,50 @@ unsafe fn custom_item_queue(comp: usize, at: usize) -> Vec<u32> {
     for i in 0..n as usize {
         let def = rd::<usize>(container + g::APPEARANCE_INSTALLED_LIST + 8 * i);
         if plausible(def) {
-            out.push(rd::<u32>(def + g::APPEARANCE_ITEM_DEF_HASH));
+            out.push(item_def_slot_and_hash(def));
         }
     }
+    out
+}
+
+/// The item hashes in a queue container (pending adds or removals); empty when there is none.
+unsafe fn custom_item_queue(comp: usize, at: usize) -> Vec<u32> {
+    custom_item_queue_with_slots(comp, at).into_iter().map(|(_, h)| h).collect()
+}
+
+/// Every customisation item currently fitted to the vehicle as `(slot_name_hash, item_hash)`: the
+/// applied list, plus items queued to be fitted, minus items queued to be taken off. Unlike
+/// [`vehicle_custom_items`], this does **not** filter by `usable == 1`, so liveries, paint items,
+/// body kits, and spec/police parts are all included.
+///
+/// # Safety
+/// `veh` must be a live `CVehicle`.
+pub unsafe fn vehicle_installed_items_with_slots(veh: usize) -> Vec<(u32, u32)> {
+    let comp = game_fn!(g::VEHICLE_APPEARANCE_COMPONENT, fn(u32) -> usize)(entity_id(veh));
+    if !plausible(comp) {
+        return Vec::new();
+    }
+    let mut out: Vec<(u32, u32)> = Vec::new();
+    let n = rd::<u32>(comp + g::APPEARANCE_APPLIED_COUNT);
+    let list = rd::<usize>(comp + g::APPEARANCE_APPLIED_LIST);
+    if n > 0 && n <= g::APPEARANCE_INSTALLED_MAX && plausible(list) {
+        for i in 0..n as usize {
+            let def = rd::<usize>(list + 8 * i);
+            if plausible(def) {
+                let pair = item_def_slot_and_hash(def);
+                if pair.1 != 0 && !out.iter().any(|&(_, h)| h == pair.1) {
+                    out.push(pair);
+                }
+            }
+        }
+    }
+    for pair in custom_item_queue_with_slots(comp, g::APPEARANCE_INSTALLED) {
+        if pair.1 != 0 && !out.iter().any(|&(_, h)| h == pair.1) {
+            out.push(pair);
+        }
+    }
+    let removing = custom_item_queue(comp, g::APPEARANCE_PENDING_REMOVE);
+    out.retain(|(_, h)| !removing.contains(h));
     out
 }
 
@@ -1154,29 +1204,115 @@ unsafe fn custom_item_queue(comp: usize, at: usize) -> Vec<u32> {
 /// # Safety
 /// `veh` must be a live `CVehicle`.
 pub unsafe fn vehicle_installed_custom_items(veh: usize) -> Vec<u32> {
-    let comp = game_fn!(g::VEHICLE_APPEARANCE_COMPONENT, fn(u32) -> usize)(entity_id(veh));
-    if !plausible(comp) {
+    vehicle_installed_items_with_slots(veh).into_iter().map(|(_, h)| h).collect()
+}
+
+/// The item hashes the game's mod item catalogue marks as paints: entries whose slot is one of
+/// [`g::PAINT_SLOTS`], or whose traits include [`g::ITEM_TRAIT_PAINT`], each with the paint slot its
+/// own definition names (`0` when it names none, so the caller asks the game's slot native instead).
+/// Empty when the catalogue is not where the verified build has it, or is not readable.
+///
+/// # Safety
+/// Inside the hook, in a patched, verified game.
+pub unsafe fn paint_item_candidates() -> Vec<(u32, u32)> {
+    let pointer_like = |p: usize| (0x1_0000..0x7FFF_FFFF_0000).contains(&p);
+    let cat = rd::<usize>(game_addr(g::MOD_ITEM_CATALOG));
+    let db = rd::<usize>(game_addr(g::ITEM_DATABASE_BASE));
+    if !pointer_like(cat) || !pointer_like(db) || accessible_span(cat, 0x20, false) < 0x20 {
         return Vec::new();
     }
+    let count = rd::<u32>(cat + 0x14);
+    let offsets = rd::<usize>(cat + 0x18);
+    let bytes = count as usize * 4;
+    if count == 0 || count > 262_144 || !pointer_like(offsets) || accessible_span(offsets, bytes, false) < bytes {
+        return Vec::new();
+    }
+    crate::log!("paint: catalogue walk: {count} entries, offsets {offsets:#x}, database {db:#x}");
+    // The walk checks the span of every entry, and each check was a `VirtualQueryEx` through the
+    // game's own import: over a table this size that alone holds the game's tick for far longer
+    // than its frame budget. Remember the regions already found, so a walk inside one big table
+    // costs a query per region rather than per entry.
+    let mut spans = Spans::new();
     let mut out = Vec::new();
-    let n = rd::<u32>(comp + g::APPEARANCE_APPLIED_COUNT);
-    let list = rd::<usize>(comp + g::APPEARANCE_APPLIED_LIST);
-    if n > 0 && n <= g::APPEARANCE_INSTALLED_MAX && plausible(list) {
-        for i in 0..n as usize {
-            let def = rd::<usize>(list + 8 * i);
-            if plausible(def) {
-                out.push(rd::<u32>(def + g::APPEARANCE_ITEM_DEF_HASH));
+    for i in 0..count as usize {
+        let off = rd::<u32>(offsets + 4 * i) as usize;
+        if off == 0 {
+            continue;
+        }
+        let e = db.wrapping_add(off);
+        if !pointer_like(e) || spans.span(e, 0x74) < 0x74 || rd::<u8>(e + 0x19) != 1 {
+            continue;
+        }
+        let hash = rd::<u32>(e + 0x20);
+        if hash == 0 {
+            continue;
+        }
+        let meta = rd::<usize>(e + 0x10);
+        let meta_slot = if pointer_like(meta) && spans.span(meta, 0x10) >= 0x10 {
+            rd::<u32>(meta + 0x0C)
+        } else {
+            0
+        };
+        let mut paint = g::PAINT_SLOTS.contains(&meta_slot);
+        if !paint {
+            let all = rd::<u32>(e + 0x2C);
+            let first = rd::<u8>(e + 0x70) as u32;
+            let traits = rd::<usize>(e + 0x50);
+            if pointer_like(traits) && all > first && all - first <= 64 {
+                let n = (all - first) as usize;
+                let ids = traits + rd::<u8>(e + 0x71) as usize * 4;
+                if pointer_like(ids) && spans.span(ids, n * 4) >= n * 4 {
+                    for j in 0..n {
+                        if rd::<u32>(ids + 4 * j) == g::ITEM_TRAIT_PAINT {
+                            paint = true;
+                            break;
+                        }
+                    }
+                }
             }
         }
-    }
-    for h in custom_item_queue(comp, g::APPEARANCE_INSTALLED) {
-        if !out.contains(&h) {
-            out.push(h);
+        if paint {
+            // The slot the item's own definition names, when it is a paint slot: that saves the
+            // caller a native call per item, and the native scans the whole catalogue each time.
+            out.push((hash, if g::PAINT_SLOTS.contains(&meta_slot) { meta_slot } else { 0 }));
         }
     }
-    let removing = custom_item_queue(comp, g::APPEARANCE_PENDING_REMOVE);
-    out.retain(|h| !removing.contains(h));
+    crate::log!("paint: catalogue walk: {} candidates", out.len());
     out
+}
+
+/// [`accessible_span`] with the regions it has already found remembered, for a walk over one table.
+struct Spans {
+    /// `(base, end)` of regions known readable.
+    seen: [(usize, usize); 8],
+    next: usize,
+}
+
+impl Spans {
+    fn new() -> Self {
+        Spans { seen: [(0, 0); 8], next: 0 }
+    }
+
+    /// How many bytes from `addr` (at most `want`) are readable.
+    fn span(&mut self, addr: usize, want: usize) -> usize {
+        for &(base, end) in self.seen.iter() {
+            // Fully inside a region already known readable: no query needed. Only a whole fit is
+            // free, so a span that straddles the region's end is measured as before.
+            if addr >= base && addr < end && addr.saturating_add(want) <= end {
+                return want;
+            }
+        }
+        let got = accessible_span(addr, want, false);
+        // Remember the region the address lies in (not the whole span: the next entry may be in
+        // another one), so later entries in the same table are free.
+        if let Some(r) = crate::sys::query(addr) {
+            if r.readable() {
+                self.seen[self.next] = (r.base, r.base.saturating_add(r.size));
+                self.next = (self.next + 1) % self.seen.len();
+            }
+        }
+        got
+    }
 }
 
 // --- Damage ----------------------------------------------------------------------------------------------
@@ -1862,6 +1998,13 @@ pub unsafe fn seat_ped(ped: usize, veh: usize, seat: u32) -> bool {
         return false;
     }
     let _ = flip_upright(veh);
+    seat_ped_placed(ped, veh, seat)
+}
+
+/// Warps into a vehicle whose ground placement has already been validated over multiple ticks.
+/// Safety: both pointers must be live, and the caller must have verified stable placement.
+pub unsafe fn seat_ped_placed(ped: usize, veh: usize, seat: u32) -> bool {
+    if !vehicle_has_physics(veh) || !vehicle_has_drawable(veh) { return false; }
 
     let get_comp = game_fn!(g::PED_VEHICLE_COMPONENT, fn(usize) -> usize);
     let set_in = game_fn!(g::SET_PED_IN_VEHICLE, fn(usize, usize, i32, i32, f32));

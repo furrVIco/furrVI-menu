@@ -609,6 +609,26 @@ fn put_str(buf: &mut [u16], n: &mut usize, s: &str) -> bool {
     s.encode_utf16().all(|c| put_wide(buf, n, &[c]))
 }
 
+/// An environment variable of the game's process, as UTF-16 without a terminating NUL (`None`: not set, or too long).
+pub fn env_var(name: &str) -> Option<Vec<u16>> {
+    let load = opt_imp!("LoadLibraryExW": fn(*const u16, Handle, u32) -> Handle)?;
+    let proc_addr = opt_imp!("GetProcAddress": fn(Handle, *const u8) -> usize)?;
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (kernel, name) = (wide("kernel32.dll"), wide(name));
+    // SAFETY: NUL-terminated names; kernel32 is always loaded; the documented signature of the export.
+    unsafe {
+        let k32 = load(kernel.as_ptr(), core::ptr::null_mut(), 0);
+        let f = if k32.is_null() { 0 } else { proc_addr(k32, b"GetEnvironmentVariableW\0".as_ptr()) };
+        if f == 0 {
+            return None;
+        }
+        let get: unsafe extern "system" fn(*const u16, *mut u16, u32) -> u32 = core::mem::transmute(f);
+        let mut out = [0u16; 1024];
+        let n = get(name.as_ptr(), out.as_mut_ptr(), out.len() as u32) as usize;
+        (n > 0 && n < out.len()).then(|| out[..n].to_vec())
+    }
+}
+
 /// The launcher gate, run once at the game's entry point (before the game's own start-up), when
 /// the game was started some other way than by `viper.exe` (a VIctory build of the player's own,
 /// say). It starts `viper.exe --gate "<this file>" <pid>` from the game's folder, without a window

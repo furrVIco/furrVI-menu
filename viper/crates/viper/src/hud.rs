@@ -132,6 +132,23 @@ impl Game<'_> {
     /// (until called with `""`). `spec`: the first line is the heading; each further line is one bar,
     /// `label<TAB>fill`, the fill from 0 to 1 (at most 6 bars). It is drawn by the menu movie's
     /// `viper_vote` in its own overlay instance, the one [`Game::show_image`] uses.
+    /// Shows a mod's own overlay movie over the game, whether or not the menu is open: `movie` is an
+    /// uncompressed AS3 GFX whose root has `viper_overlay(spec:String):Bool`, called with `spec` each
+    /// time it changes (`""` for nothing on screen; the movie decides what that means). The movie gets
+    /// an instance of its own through the same path as the menu and the vote panel. The first movie a
+    /// mod passes is the one it keeps for the session.
+    pub fn set_overlay(&self, movie: &'static [u8], spec: &str) {
+        let mut st = self.state().borrow_mut();
+        match &mut st.overlay {
+            Some((_, s)) => {
+                if s != spec {
+                    *s = alloc::string::String::from(spec);
+                }
+            }
+            None => st.overlay = Some((movie, alloc::string::String::from(spec))),
+        }
+    }
+
     pub fn set_vote_panel(&self, spec: &str) {
         let mut st = self.state().borrow_mut();
         if st.vote_panel != spec {
